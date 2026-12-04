@@ -2690,6 +2690,20 @@ pub fn preview(app: &SolveApp, t: &Tool, painter: &egui::Painter, proj: &Proj) {
             crate::tools::highlight_point(painter, sp);
         }
     }
+    // Curvature, polygon and the constrainer wait on several entities: number the ones already
+    // picked, in order, until the command runs (#18474).
+    if is_entity_constraint_tool(t.cmd) && !t.picks.is_empty() {
+        // Curvature takes two curves. The constrainer and polygon keep every pick numbered
+        // until the command runs. `mode` here is the line type, not the tool's pick count.
+        let still_picking = match t.cmd {
+            "sketch.constraint.curvature" => t.picks.len() < 2,
+            _ => true,
+        };
+        if still_picking {
+            let tk = solidcraft_theme::Tokens::view();
+            crate::tools::paint_constraint_pick_order(app, &ss.sketch, &ss.plane, painter, proj, &t.picks, &tk);
+        }
+    }
 }
 
 /// Constraint glyphs of the active sketch: a small badge per constraint at its anchor

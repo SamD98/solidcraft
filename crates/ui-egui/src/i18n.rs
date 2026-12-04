@@ -469,6 +469,209 @@ fn point_error_id<'a>(text: &'a str, reason: &str) -> Option<&'a str> {
     (rest == reason).then_some(id)
 }
 
+/// A constraint refusal worded as "the 157 mm length of A, …", translated clause by clause.
+/// The engine always emits English; the patterns here are that English. Keep them in step with
+/// `conflict_phrase` in `crates/engine/src/cmd/sketch.rs`.
+fn translate_sketch_conflict(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("that conflicts with the sketch: ")?;
+    let (list, why) = match rest.split_once(" — ") {
+        Some((list, why)) => (list, Some(why)),
+        None => (rest, None),
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let sep = tr!("sketch.conflict.sep");
+    let joined = list.split(", ").map(translate_conflict_clause).collect::<Vec<_>>().join(&sep);
+    let detail = match why {
+        Some(why) => {
+            let why = translate_conflict_why(why);
+            tr!("sketch.conflict.why_join", list = &joined, why = &why)
+        }
+        None => joined,
+    };
+    Some(tr!("sketch.conflict.with", detail = &detail))
+}
+
+fn translate_conflict_why(why: &str) -> String {
+    match why {
+        "Line symmetry mirrors both endpoints, so the two lines have to be the same length and their ends have to be free to move onto each other's mirror." => {
+            tr!("sketch.conflict.why.line_symmetry").to_string()
+        }
+        "A tangent has to turn or slide one of the curves; the constraints named here are what hold it still." => {
+            tr!("sketch.conflict.why.tangent").to_string()
+        }
+        "Those constraints already fix a direction this one would have to change." => tr!("sketch.conflict.why.direction").to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// `(body, parameter name)` when the clause ends in ` (d1)`.
+fn conflict_param(clause: &str) -> (&str, Option<&str>) {
+    let Some(open) = clause.rfind(" (") else { return (clause, None) };
+    let Some(name) = clause[open + 2..].strip_suffix(')') else { return (clause, None) };
+    if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        return (clause, None);
+    }
+    (&clause[..open], Some(name))
+}
+
+fn translate_conflict_clause(clause: &str) -> String {
+    let (body, param) = conflict_param(clause);
+    let translated = translate_conflict_body(body).unwrap_or_else(|| body.to_string());
+    match param {
+        Some(name) => format!("{translated} ({name})"),
+        None => translated,
+    }
+}
+
+fn and_pair(rest: &str) -> Option<(&str, &str)> {
+    rest.split_once(" and ")
+}
+
+fn translate_conflict_body(body: &str) -> Option<String> {
+    let rest = body.strip_prefix("the ")?;
+    let valued = |needle: &str| -> Option<(&str, &str)> { rest.split_once(needle) };
+    if let Some((value, pair)) = valued(" mm horizontal distance between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.distance_x", value = value, a = a, b = b));
+    }
+    if let Some((value, pair)) = valued(" mm vertical distance between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.distance_y", value = value, a = a, b = b));
+    }
+    if let Some((value, pair)) = valued(" mm distance between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.distance", value = value, a = a, b = b));
+    }
+    if let Some((value, pair)) = valued(" mm distance from ") {
+        let (a, b) = pair.split_once(" to ")?;
+        return Some(tr!("sketch.conflict.distance_from", value = value, a = a, b = b));
+    }
+    if let Some((value, entity)) = valued(" mm length of ") {
+        return Some(tr!("sketch.conflict.length", value = value, entity = entity));
+    }
+    if let Some((value, entity)) = valued(" mm radius of ") {
+        return Some(tr!("sketch.conflict.radius", value = value, entity = entity));
+    }
+    if let Some((value, rest)) = valued(" mm diameter about ") {
+        let (line, point) = rest.split_once(" at ")?;
+        return Some(tr!("sketch.conflict.diameter_about", value = value, line = line, point = point));
+    }
+    if let Some((value, entity)) = valued(" mm diameter of ") {
+        return Some(tr!("sketch.conflict.diameter", value = value, entity = entity));
+    }
+    if let Some((value, entity)) = valued(" mm arc length of ") {
+        return Some(tr!("sketch.conflict.arc_length", value = value, entity = entity));
+    }
+    if let Some((value, pair)) = valued(" mm slot length of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.slot_length", value = value, a = a, b = b));
+    }
+    if let Some((value, entity)) = valued(" mm offset of ") {
+        return Some(tr!("sketch.conflict.offset", value = value, entity = entity));
+    }
+    if let Some((value, pair)) = valued("° angle between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.angle", value = value, a = a, b = b));
+    }
+    if let Some((value, entity)) = valued("° angle of ") {
+        return Some(tr!("sketch.conflict.line_angle", value = value, entity = entity));
+    }
+    if let Some((value, entity)) = valued("° sweep of ") {
+        return Some(tr!("sketch.conflict.arc_sweep", value = value, entity = entity));
+    }
+    if let Some(pair) = rest.strip_prefix("horizontal between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.horizontal_points", a = a, b = b));
+    }
+    if let Some(entity) = rest.strip_prefix("horizontal of ") {
+        return Some(tr!("sketch.conflict.horizontal", entity = entity));
+    }
+    if let Some(pair) = rest.strip_prefix("vertical between ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.vertical_points", a = a, b = b));
+    }
+    if let Some(entity) = rest.strip_prefix("vertical of ") {
+        return Some(tr!("sketch.conflict.vertical", entity = entity));
+    }
+    if let Some(pair) = rest.strip_prefix("parallel of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.parallel", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("perpendicular of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.perpendicular", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("collinear of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.collinear", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("tangent of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.tangent", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("equal length of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.equal_length", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("equal radius of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.equal_radius", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("equal size of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.equal_size", a = a, b = b));
+    }
+    if let Some(pair) = rest.strip_prefix("concentric of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.concentric", a = a, b = b));
+    }
+    if let Some(rest) = rest.strip_prefix("coincident of ") {
+        if let Some((point, curve)) = rest.split_once(" on ") {
+            return Some(tr!("sketch.conflict.coincident_on", point = point, curve = curve));
+        }
+        let (a, b) = and_pair(rest)?;
+        return Some(tr!("sketch.conflict.coincident", a = a, b = b));
+    }
+    if let Some(rest) = rest.strip_prefix("midpoint of ") {
+        let (point, line) = rest.split_once(" on ")?;
+        return Some(tr!("sketch.conflict.midpoint", point = point, line = line));
+    }
+    if let Some(rest) = rest.strip_prefix("line symmetry of ") {
+        let (pair, axis) = rest.rsplit_once(" about ")?;
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.symmetry_lines", a = a, b = b, axis = axis));
+    }
+    if let Some(rest) = rest.strip_prefix("symmetry of ") {
+        let (pair, axis) = rest.rsplit_once(" about ")?;
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.symmetry", a = a, b = b, axis = axis));
+    }
+    if let Some(pair) = rest.strip_prefix("curvature match of ") {
+        let (a, b) = and_pair(pair)?;
+        return Some(tr!("sketch.conflict.smooth", a = a, b = b));
+    }
+    if let Some(entities) = rest.strip_prefix("pattern of ") {
+        return Some(tr!("sketch.conflict.pattern", entities = entities));
+    }
+    if let Some(rest) = body.strip_prefix("the pinned end ") {
+        return Some(tr!("sketch.conflict.pinned_end", entity = rest));
+    }
+    if let Some(rest) = body.strip_prefix("the pinned point ") {
+        return Some(tr!("sketch.conflict.pinned_point", entity = rest));
+    }
+    if let Some(rest) = body.strip_prefix("the point ") {
+        let (point, curve) = rest.split_once(" partway along ")?;
+        return Some(tr!("sketch.conflict.point_along", point = point, curve = curve));
+    }
+    if let Some(rest) = body.strip_prefix("the pierce of ") {
+        let (point, sketch) = rest.split_once(" on sketch ")?;
+        return Some(tr!("sketch.conflict.pierce", point = point, sketch = sketch));
+    }
+    None
+}
+
 /// Translate known engine error messages using i18n keys.
 /// If the error message is not recognized, returns it unchanged.
 pub fn tr_engine_error(error: &str) -> String {
@@ -540,6 +743,9 @@ pub fn tr_engine_error(error: &str) -> String {
     }
     if let Some(id) = point_error_id(text, "fixed") {
         return tr!("sketch.error.point_is_fixed", id = id);
+    }
+    if let Some(message) = translate_sketch_conflict(text) {
+        return message;
     }
     error.to_string()
 }
@@ -743,6 +949,21 @@ mod tests {
         );
         assert_eq!(super::tr_engine_error("point `origin` is fixed and cannot move"), "Der Punkt `origin` ist fest und kann nicht verschoben werden");
         assert_eq!(super::tr_engine_error("another error"), "another error");
+    }
+
+    /// #18474: a sketch conflict lists constraints in words, and those words follow the language.
+    #[test]
+    fn a_sketch_conflict_is_translated_clause_by_clause() {
+        install();
+        let english = "that conflicts with the sketch: the 157 mm length of A (d1), the pinned end A.end — Line symmetry mirrors both endpoints, so the two lines have to be the same length and their ends have to be free to move onto each other's mirror.";
+        assert_eq!(super::tr_engine_error(english), english);
+        let _scope = scope("ja");
+        let ja = super::tr_engine_error(&format!("invalid parameters for `sketch.constraint.symmetry`: {english}"));
+        assert!(ja.contains("A の 157 mm の長さ"), "{ja}");
+        assert!(ja.contains("(d1)"), "{ja}");
+        assert!(ja.contains("固定された端 A.end"), "{ja}");
+        assert!(ja.contains("線の対称は端点も鏡写し"), "{ja}");
+        assert!(!ja.contains("length of"), "{ja}");
     }
 
     #[test]

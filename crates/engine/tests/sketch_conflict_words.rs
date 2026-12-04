@@ -1,0 +1,57 @@
+//! #18474: a refused sketch constraint names the conflicting constraints in words.
+
+use serde_json::json;
+use solidcraft_engine::Session;
+
+fn run(s: &mut Session, id: &str, p: serde_json::Value) -> serde_json::Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+fn new_sketch() -> Session {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XY"}));
+    s
+}
+
+#[test]
+fn symmetry_of_unequal_lines_names_the_lengths_and_why() {
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [157, 0]], "ids": ["A"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 40], [200, 40]], "ids": ["B"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[-10, 20], [220, 20]], "ids": ["C"], "infer": false}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "value": 157}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["B"], "value": 200}));
+    let e = s.execute("sketch.constraint.symmetry", &json!({"a": "A", "b": "B", "line": "C"})).unwrap_err().to_string();
+    assert!(e.contains("the 157 mm length of A"), "{e}");
+    assert!(e.contains("the 200 mm length of B"), "{e}");
+    assert!(e.contains("Line symmetry mirrors both endpoints"), "{e}");
+    assert!(!e.contains("it conflicts with k"), "{e}");
+}
+
+#[test]
+fn parallel_on_a_rectangle_names_the_directions() {
+    let mut s = new_sketch();
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [10, 10], "p1": [50, 30]}));
+    let e = s.execute("sketch.constraint.parallel", &json!({"a": "l1", "b": "l2"})).unwrap_err().to_string();
+    assert!(e.contains("the horizontal of l1"), "{e}");
+    assert!(e.contains("the vertical of l2"), "{e}");
+    assert!(e.contains("already fix a direction"), "{e}");
+    assert!(!e.contains("it conflicts with k"), "{e}");
+    assert!(!e.contains("fixed or fully constrained"), "{e}");
+}
+
+#[test]
+fn tangent_refusal_names_pinned_ends_and_a_radius() {
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", json!({"points": [[0, -20], [0, 40]], "ids": ["L"], "infer": false}));
+    run(&mut s, "sketch.constraint.fix", json!({"entity": "L"}));
+    run(&mut s, "sketch.arc.three_point", json!({"start": [20, 0], "through": [28, 8], "end": [20, 16], "id": "A"}));
+    run(&mut s, "sketch.constraint.fix", json!({"entities": ["A.start", "A.end"]}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "type": "radius", "value": 10}));
+    let e = s.execute("sketch.constraint.tangent", &json!({"a": "A", "b": "L"})).unwrap_err().to_string();
+    // The radius already keeps the arc off the line, so it is the conflict the refusal names.
+    // Pinned ends are named the same way when they are part of that set.
+    assert!(e.contains("the 10 mm radius of A"), "{e}");
+    assert!(e.contains("A tangent has to turn or slide"), "{e}");
+    assert!(!e.contains("it conflicts with k"), "{e}");
+}

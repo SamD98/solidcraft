@@ -3438,6 +3438,197 @@ fn keep_size(sk: &Sketch, e: Ent) -> Vec<ConstraintKind> {
     }
 }
 
+/// A length or angle as a short number: `157`, `12.5`, `-3`.
+fn amount(v: f64) -> String {
+    let v = round6(v);
+    if !v.is_finite() {
+        return "0".into();
+    }
+    let text = format!("{v:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    if text == "-0" { "0".into() } else { text }
+}
+
+fn mm_text(v: &f64) -> String {
+    format!("{} mm", amount(*v))
+}
+
+fn deg_text(v: &f64) -> String {
+    format!("{}°", amount(v.to_degrees()))
+}
+
+fn curve_name(sk: &Sketch, i: &usize) -> String {
+    sk.curves.get(*i).map(|c| c.id.clone()).unwrap_or_else(|| format!("curve {i}"))
+}
+
+fn point_name(sk: &Sketch, i: &usize) -> String {
+    sk.points.get(*i).map(|p| p.id.clone()).unwrap_or_else(|| format!("point {i}"))
+}
+
+fn two(sk: &Sketch, a: &usize, b: &usize) -> (String, String) {
+    (curve_name(sk, a), curve_name(sk, b))
+}
+
+/// One conflicting constraint in the words a person can match to the sketch (#18474).
+/// A driving dimension keeps its parameter name, such as `d3`, so a distance on the sketch
+/// can be found. The wording is parsed again for translation; keep it in step with
+/// `translate_conflict_body`.
+pub(crate) fn conflict_phrase(sk: &Sketch, c: &solidcraft_sketch::Constraint) -> String {
+    let phrase = phrase_of(sk, &c.kind);
+    match c.param.as_deref().or(c.driven_param.as_deref()) {
+        Some(name) if !name.is_empty() && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') => format!("{phrase} ({name})"),
+        _ => phrase,
+    }
+}
+
+fn phrase_of(sk: &Sketch, kind: &ConstraintKind) -> String {
+    use ConstraintKind::*;
+    match kind {
+        Length { l, value } => format!("the {} length of {}", mm_text(value), curve_name(sk, l)),
+        Distance { p, q, value } => format!("the {} distance between {} and {}", mm_text(value), point_name(sk, p), point_name(sk, q)),
+        DistanceX { p, q, value } => {
+            format!("the {} horizontal distance between {} and {}", mm_text(value), point_name(sk, p), point_name(sk, q))
+        }
+        DistanceY { p, q, value } => {
+            format!("the {} vertical distance between {} and {}", mm_text(value), point_name(sk, p), point_name(sk, q))
+        }
+        PointLineDistance { p, l, value } => format!("the {} distance from {} to {}", mm_text(value), point_name(sk, p), curve_name(sk, l)),
+        LineCircleDistance { l, c, value, .. } => format!("the {} distance from {} to {}", mm_text(value), curve_name(sk, l), curve_name(sk, c)),
+        PointCircleDistance { p, c, value, .. } => format!("the {} distance from {} to {}", mm_text(value), point_name(sk, p), curve_name(sk, c)),
+        CircleCircleDistance { a, b, value, .. } => {
+            format!("the {} distance between {} and {}", mm_text(value), curve_name(sk, a), curve_name(sk, b))
+        }
+        Radius { c, value } => format!("the {} radius of {}", mm_text(value), curve_name(sk, c)),
+        Diameter { c, value } => format!("the {} diameter of {}", mm_text(value), curve_name(sk, c)),
+        ArcLength { c, value } => format!("the {} arc length of {}", mm_text(value), curve_name(sk, c)),
+        SlotOverallLength { a, b, value } => format!("the {} slot length of {} and {}", mm_text(value), curve_name(sk, a), curve_name(sk, b)),
+        LinearDiameter { p, l, value } => format!("the {} diameter about {} at {}", mm_text(value), curve_name(sk, l), point_name(sk, p)),
+        OffsetDistance { output, value, .. } => format!("the {} offset of {output}", mm_text(value)),
+        Angle { a, b, value, .. } => format!("the {} angle between {} and {}", deg_text(value), curve_name(sk, a), curve_name(sk, b)),
+        LineAngle { l, value } => format!("the {} angle of {}", deg_text(value), curve_name(sk, l)),
+        ArcSweep { c, value } => format!("the {} sweep of {}", deg_text(value), curve_name(sk, c)),
+        Horizontal { l } => format!("the horizontal of {}", curve_name(sk, l)),
+        Vertical { l } => format!("the vertical of {}", curve_name(sk, l)),
+        HorizontalPoints { p, q } => format!("the horizontal between {} and {}", point_name(sk, p), point_name(sk, q)),
+        VerticalPoints { p, q } => format!("the vertical between {} and {}", point_name(sk, p), point_name(sk, q)),
+        Parallel { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the parallel of {a} and {b}")
+        }
+        Perpendicular { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the perpendicular of {a} and {b}")
+        }
+        Collinear { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the collinear of {a} and {b}")
+        }
+        Tangent { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the tangent of {a} and {b}")
+        }
+        Equal { a, b } => {
+            let line = |i: &usize| matches!(sk.curves.get(*i).map(|c| &c.kind), Some(CurveKind::Line { .. }));
+            let round = |i: &usize| matches!(sk.curves.get(*i).map(|c| &c.kind), Some(CurveKind::Circle { .. } | CurveKind::Arc { .. }));
+            let (a_name, b_name) = two(sk, a, b);
+            if line(a) && line(b) {
+                format!("the equal length of {a_name} and {b_name}")
+            } else if round(a) && round(b) {
+                format!("the equal radius of {a_name} and {b_name}")
+            } else {
+                format!("the equal size of {a_name} and {b_name}")
+            }
+        }
+        Concentric { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the concentric of {a} and {b}")
+        }
+        Coincident { p, q } => format!("the coincident of {} and {}", point_name(sk, p), point_name(sk, q)),
+        PointOnCurve { p, c } => format!("the coincident of {} on {}", point_name(sk, p), curve_name(sk, c)),
+        Midpoint { p, l } => format!("the midpoint of {} on {}", point_name(sk, p), curve_name(sk, l)),
+        Symmetric { p, q, l } => format!("the symmetry of {} and {} about {}", point_name(sk, p), point_name(sk, q), curve_name(sk, l)),
+        SymmetricLines { a, b, l } => format!("the line symmetry of {} and {} about {}", curve_name(sk, a), curve_name(sk, b), curve_name(sk, l)),
+        Fix { p } => {
+            let name = point_name(sk, p);
+            if name.ends_with(".start") || name.ends_with(".end") { format!("the pinned end {name}") } else { format!("the pinned point {name}") }
+        }
+        Smooth { a, b } => {
+            let (a, b) = two(sk, a, b);
+            format!("the curvature match of {a} and {b}")
+        }
+        PointAlong { p, c, .. } => format!("the point {} partway along {}", point_name(sk, p), curve_name(sk, c)),
+        Pierce { p, sketch, .. } => format!("the pierce of {} on sketch {sketch}", point_name(sk, p)),
+        PatternPoint { .. } | PatternRadius { .. } => format!("the pattern of {}", pattern_names(sk, kind)),
+    }
+}
+
+fn pattern_names(sk: &Sketch, kind: &ConstraintKind) -> String {
+    let (points, curves) = kind.indices();
+    let names: Vec<String> = points.iter().map(|p| point_name(sk, p)).chain(curves.iter().map(|c| curve_name(sk, c))).collect();
+    if names.is_empty() { "the sketch".into() } else { names.join(" and ") }
+}
+
+/// Why a just-added constraint cannot be placed, when the kind of constraint makes the reason
+/// plain. Kept in step with `translate_conflict_why`.
+const WHY_LINE_SYMMETRY: &str = "Line symmetry mirrors both endpoints, so the two lines have to be the same length and their ends have to be free to move onto each other's mirror.";
+const WHY_TANGENT: &str = "A tangent has to turn or slide one of the curves; the constraints named here are what hold it still.";
+const WHY_DIRECTION: &str = "Those constraints already fix a direction this one would have to change.";
+
+fn is_direction(kind: &ConstraintKind) -> bool {
+    matches!(
+        kind,
+        ConstraintKind::Horizontal { .. }
+            | ConstraintKind::Vertical { .. }
+            | ConstraintKind::HorizontalPoints { .. }
+            | ConstraintKind::VerticalPoints { .. }
+            | ConstraintKind::LineAngle { .. }
+            | ConstraintKind::Angle { .. }
+            | ConstraintKind::Parallel { .. }
+            | ConstraintKind::Perpendicular { .. }
+            | ConstraintKind::Collinear { .. }
+    )
+}
+
+fn conflict_why(sk: &Sketch, new: &[String], conflicts: &[String]) -> Option<&'static str> {
+    let added: Vec<&solidcraft_sketch::Constraint> = sk.constraints.iter().filter(|c| new.iter().any(|id| id == &c.id)).collect();
+    if added.iter().any(|c| matches!(&c.kind, ConstraintKind::Tangent { .. })) {
+        return Some(WHY_TANGENT);
+    }
+    let turns = added.iter().any(|c| matches!(&c.kind, ConstraintKind::Parallel { .. } | ConstraintKind::Perpendicular { .. }));
+    let held = conflicts.iter().any(|id| sk.constraints.iter().any(|c| &c.id == id && is_direction(&c.kind)));
+    if turns && held {
+        return Some(WHY_DIRECTION);
+    }
+    let symmetric: Vec<(usize, usize)> = added
+        .iter()
+        .filter_map(|c| match &c.kind {
+            ConstraintKind::Symmetric { p, q, .. } => Some((*p, *q)),
+            _ => None,
+        })
+        .collect();
+    if symmetric.len() >= 2 {
+        let on_line = |p: usize| sk.curves.iter().any(|c| matches!(&c.kind, CurveKind::Line { a, b } if *a == p || *b == p));
+        if symmetric.iter().all(|(p, q)| on_line(*p) && on_line(*q)) {
+            return Some(WHY_LINE_SYMMETRY);
+        }
+    }
+    None
+}
+
+/// The refusal for a constraint the sketch cannot place: each conflicting constraint by type
+/// and entity, then why, when the new constraint's kind makes the reason plain (#18474).
+fn conflict_message(sk: &Sketch, ids: &[String], new: &[String]) -> String {
+    let list = ids.iter().filter_map(|id| sk.constraints.iter().find(|c| &c.id == id).map(|c| conflict_phrase(sk, c))).collect::<Vec<_>>().join(", ");
+    if list.is_empty() {
+        return format!("that conflicts with the sketch: {}", ids.join(", "));
+    }
+    let detail = match conflict_why(sk, new, ids) {
+        Some(why) => format!("{list} — {why}"),
+        None => list,
+    };
+    format!("that conflicts with the sketch: {detail}")
+}
+
 /// Satisfy a just-added constraint the way a dimensional-constraint tool applies it: the first-picked entities stay
 /// put and only the second moves (first keeping its size, so it turns and slides, then also
 /// resizing).
@@ -3445,7 +3636,8 @@ fn keep_size(sk: &Sketch, e: Ent) -> Vec<ConstraintKind> {
 /// if neither can, the constraint conflicts and nothing changes. Everything else moves as
 /// little as it can. Later solves are ordinary ones (nothing is held).
 /// `new` are the ids of the constraints the command just added: the refusal names the
-/// constraints the new one conflicts with, never the new one's own id (#9735).
+/// constraints the new one conflicts with by type and entity, never the new one's own id
+/// (#9735, #18474).
 pub(super) fn apply_in_order(sk: &mut Sketch, rep: &SolveReport, first: &[Ent], second: Ent, cmd: &str, new: &[String]) -> Result<()> {
     apply_in_order_with_size(sk, rep, first, second, cmd, new, true)
 }
@@ -3553,7 +3745,7 @@ fn apply_in_order_with_size(
     let conflicts = if conflicts.is_empty() { conflict_probe(sk, new) } else { conflicts };
     let conflicts = if conflicts.is_empty() { direction_conflicts(sk, new) } else { conflicts };
     if !conflicts.is_empty() {
-        return Err(bad(cmd, format!("that conflicts with the sketch: it conflicts with {}", conflicts.join(", "))));
+        return Err(bad(cmd, conflict_message(sk, &conflicts, new)));
     }
     Err(bad(cmd, "that conflicts with the sketch: neither entity can move to satisfy it (they are fixed or fully constrained)"))
 }
