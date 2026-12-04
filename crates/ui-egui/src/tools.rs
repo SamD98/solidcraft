@@ -1887,7 +1887,46 @@ fn paint_order_badge(painter: &egui::Painter, at: Pos2, number: usize, tokens: &
     crate::scenario::publish_rect(&format!("viewport:constraint_pick:{number}"), rect);
 }
 
-/// Where pick `id` sits on screen: the middle of a curve, a point, a sketch axis, or an
+/// A point halfway along the sampled curve, measured by length, so a two-point line is marked
+/// at its middle rather than at `points[len / 2]`, which is the end of that line.
+fn path_midpoint(parts: &[Vec<solidcore_record::Vec3>]) -> Option<solidcore_record::Vec3> {
+    let mut points = Vec::new();
+    for part in parts {
+        for p in part {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                continue;
+            }
+            if points.last().is_none_or(|q: &solidcore_record::Vec3| q.dist(*p) > 1e-9) {
+                points.push(*p);
+            }
+        }
+    }
+    let first = *points.first()?;
+    if points.len() == 1 {
+        return Some(first);
+    }
+    let mut total = 0.0_f64;
+    let mut spans = Vec::with_capacity(points.len() - 1);
+    for window in points.windows(2) {
+        let span = window[0].dist(window[1]);
+        spans.push(span);
+        total += span;
+    }
+    if !total.is_finite() || total <= 1e-12 {
+        return Some(first);
+    }
+    let mut remain = total * 0.5;
+    for (i, span) in spans.iter().copied().enumerate() {
+        if remain <= span || i + 1 == spans.len() {
+            let t = if span > 1e-12 { (remain / span).clamp(0.0, 1.0) } else { 0.0 };
+            return Some(points[i] + (points[i + 1] - points[i]) * t);
+        }
+        remain -= span;
+    }
+    points.last().copied()
+}
+
+/// Where pick `id` sits on screen: halfway along a curve, a point, a sketch axis, or an
 /// external reference. None when the pick is not geometry of this sketch.
 pub(crate) fn constraint_pick_anchor(
     app: &SolveApp,
@@ -1900,12 +1939,7 @@ pub(crate) fn constraint_pick_anchor(
     if let Some(index) = sketch.curve_index(id) {
         let mut budget = solidcraft_engine::render::SamplingBudget::new(4096, 65_536);
         let path = crate::sketch_display::curve_with_budget(sketch, index, plane, proj, painter.ctx().pixels_per_point(), &mut budget);
-        for part in &path.parts {
-            if let Some(at) = part.get(part.len() / 2).and_then(|p| proj.to_screen(*p)) {
-                return Some(at);
-            }
-        }
-        return None;
+        return path_midpoint(&path.parts).and_then(|p| proj.to_screen(p));
     }
     if let Some(at) = sketch.resolve_point(id).and_then(|pi| sketch.point(pi)).and_then(|p| proj.to_screen(plane.to_world(p))) {
         return Some(at);

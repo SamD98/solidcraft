@@ -33,8 +33,8 @@ fn parallel_on_a_rectangle_names_the_directions() {
     let mut s = new_sketch();
     run(&mut s, "sketch.rectangle.two_point", json!({"p0": [10, 10], "p1": [50, 30]}));
     let e = s.execute("sketch.constraint.parallel", &json!({"a": "l1", "b": "l2"})).unwrap_err().to_string();
-    assert!(e.contains("the horizontal of l1"), "{e}");
-    assert!(e.contains("the vertical of l2"), "{e}");
+    assert!(e.contains("the horizontal constraint on l1"), "{e}");
+    assert!(e.contains("the vertical constraint on l2"), "{e}");
     assert!(e.contains("already fix a direction"), "{e}");
     assert!(!e.contains("it conflicts with k"), "{e}");
     assert!(!e.contains("fixed or fully constrained"), "{e}");
@@ -54,4 +54,22 @@ fn tangent_refusal_names_pinned_ends_and_a_radius() {
     assert!(e.contains("the 10 mm radius of A"), "{e}");
     assert!(e.contains("A tangent has to turn or slide"), "{e}");
     assert!(!e.contains("it conflicts with k"), "{e}");
+}
+
+/// Lengths are stored in millimetres. An inch design names them in inches, the same way the
+/// dimension on the sketch does (`25.4 mm` is `1 in`).
+#[test]
+fn an_inch_design_names_lengths_in_inches() {
+    let mut s = new_sketch();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [25.4, 0]], "ids": ["A"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 40], [50.8, 40]], "ids": ["B"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[-10, 20], [80, 20]], "ids": ["C"], "infer": false}));
+    // A bare number is in the design's unit: 1 and 2 are inches, stored as 25.4 mm and 50.8 mm.
+    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "value": 1}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["B"], "value": 2}));
+    let e = s.execute("sketch.constraint.symmetry", &json!({"a": "A", "b": "B", "line": "C"})).unwrap_err().to_string();
+    assert!(e.contains("the 1 in length of A"), "{e}");
+    assert!(e.contains("the 2 in length of B"), "{e}");
+    assert!(!e.contains(" mm "), "{e}");
 }

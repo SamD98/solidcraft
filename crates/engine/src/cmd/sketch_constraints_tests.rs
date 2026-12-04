@@ -2061,7 +2061,7 @@ fn a_constraint_that_squeezes_a_side_to_a_hair_is_refused() {
     let before = sketch(&s);
     let phrase = |sk: &solidcraft_sketch::Sketch, id: &str| {
         let c = sk.constraints.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
-        crate::cmd::sketch::conflict_phrase(sk, c)
+        crate::cmd::sketch::conflict_phrase(sk, c, "mm")
     };
     let (k2, k5) = (phrase(&before, "k2"), phrase(&before, "k5"));
     let e = s.execute("sketch.constraint.coincident", &json!({"a": "p6", "b": "p3"})).unwrap_err().to_string();
@@ -2522,7 +2522,7 @@ fn conflict_lists_the_constraints_instead_of_claiming_the_entities_are_fixed() {
     let sk = sketch(&s);
     let phrase = |id: &str| {
         let c = sk.constraints.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
-        crate::cmd::sketch::conflict_phrase(&sk, c)
+        crate::cmd::sketch::conflict_phrase(&sk, c, "mm")
     };
     let e = s.execute("sketch.constraint.parallel", &json!({"a": "l1", "b": "l2"})).unwrap_err().to_string();
     assert!(!e.contains("fixed or fully constrained"), "{e}");
@@ -2557,7 +2557,7 @@ fn conflict_phrases_name_a_length_a_pin_and_a_distance() {
     run(&mut s, "sketch.constraint.fix", json!({"entity": "A.end"}));
     run(&mut s, "sketch.dimension", json!({"entities": ["P", "Q"], "value": 30}));
     let sk = sketch(&s);
-    let phrases: Vec<String> = sk.constraints.iter().map(|c| crate::cmd::sketch::conflict_phrase(&sk, c)).collect();
+    let phrases: Vec<String> = sk.constraints.iter().map(|c| crate::cmd::sketch::conflict_phrase(&sk, c, "mm")).collect();
     assert!(phrases.iter().any(|p| p.contains("the 157 mm length of A")), "{phrases:?}");
     assert!(phrases.iter().any(|p| p.contains("the pinned end A.end")), "{phrases:?}");
     assert!(phrases.iter().any(|p| p.contains("the 30 mm distance between P and Q")), "{phrases:?}");
