@@ -184,6 +184,9 @@ impl Draft {
 #[derive(Clone, Debug)]
 pub(crate) struct CardDraft {
     pub(crate) designation: String,
+    /// Set once the person edits Designation. Until then it follows the material name, so ticking
+    /// the card before typing a name does not leave a blank required field (#12219).
+    pub(crate) designation_edited: bool,
     pub(crate) family: Family,
     pub(crate) sources: Vec<Source>,
     pub(crate) properties: Vec<PropertyDraft>,
@@ -192,16 +195,21 @@ pub(crate) struct CardDraft {
 
 impl CardDraft {
     fn empty(name: &str) -> Self {
-        Self { designation: name.into(), family: Family::Other, sources: Vec::new(), properties: Vec::new(), add_kind: 0 }
+        Self { designation: name.into(), designation_edited: false, family: Family::Other, sources: Vec::new(), properties: Vec::new(), add_kind: 0 }
     }
     fn from_card(card: &MaterialCard) -> Self {
         Self {
             designation: card.designation.clone(),
+            designation_edited: true,
             family: card.family,
             sources: card.sources.clone(),
             properties: card.properties.iter().map(PropertyDraft::from_property).collect(),
             add_kind: 0,
         }
+    }
+    /// Property kinds not already on the card, in the add-property order.
+    pub(crate) fn addable_kinds(&self) -> Vec<&'static str> {
+        KINDS.iter().copied().filter(|kind| self.properties.iter().all(|property| property.kind != *kind)).collect()
     }
     /// Add an empty property of `kind`, unless the card has one. A Density property starts at the
     /// material's assigned density (`density_g_cm3`, as typed) in kg/m³. A card with no source gets
@@ -242,9 +250,31 @@ impl CardDraft {
             sources: self.sources.clone(),
             properties: self.properties.iter().map(PropertyDraft::build).collect::<Result<_, _>>()?,
         };
-        card.validate().map_err(|e| e.to_string())?;
+        card.validate().map_err(|e| explain_validation(&e.to_string()))?;
         Ok(card)
     }
+}
+
+/// The document still refuses a blank designation and a property whose source is not on the card.
+/// The dialog says what to do instead of repeating the validator's field syntax (#12219).
+fn explain_validation(error: &str) -> String {
+    if error.contains("unknown source_id") {
+        return tr!("material.editor.source_required").to_string();
+    }
+    if error.starts_with("designation:") {
+        return tr!("material.editor.designation_required").to_string();
+    }
+    error.to_string()
+}
+
+/// What the property's source menu shows. A title is the words a person typed; the id is only
+/// there when the title is blank or two sources share one.
+fn source_choice_label(source: &Source, sources: &[Source]) -> String {
+    let title = source.title.trim();
+    if title.is_empty() {
+        return source.id.clone();
+    }
+    if sources.iter().filter(|other| other.title.trim() == title).count() > 1 { format!("{title} ({id})", id = source.id) } else { title.to_string() }
 }
 
 #[derive(Clone, Debug)]
@@ -408,10 +438,24 @@ fn property_rows(ui: &mut egui::Ui, property: &mut PropertyDraft, sources: &[Sou
             (format!("material:field:{kind}:condition:{i}"), label_with_unit(label, unit))
         })
         .collect();
-    let mut selected = sources.iter().position(|s| s.id == property.source_id).map_or(0, |i| i + 1);
-    let labels: Vec<_> = std::iter::once(tr!("ui.material_review.unknown")).chain(sources.iter().map(|s| s.id.as_str())).collect();
+    // An id that is not on the card stays as stored. The menu shows it, and Save stays
+    // refused, until the person picks a source that is (#12219).
+    let matched = sources.iter().position(|s| s.id == property.source_id);
+    let unknown = matched.is_none();
+    let source_hint = tr!("material.editor.source_hint").to_string();
+    let source_required = tr!("material.editor.source_required").to_string();
+    let mut source_labels: Vec<String> = Vec::new();
+    if unknown && !sources.is_empty() {
+        let stored = property.source_id.trim();
+        source_labels.push(if stored.is_empty() { tr!("ui.material_review.unknown").to_string() } else { property.source_id.clone() });
+    }
+    source_labels.extend(sources.iter().map(|source| source_choice_label(source, sources)));
+    let source_refs: Vec<&str> = source_labels.iter().map(String::as_str).collect();
+    let mut selected = matched.unwrap_or(0);
     let before = selected;
     let source_id = format!("{kind}:source");
+    let source_hint_id = format!("{kind}:source_hint");
+    let source_unknown_id = format!("{kind}:source_unknown");
     let conditions_id = format!("{kind}:conditions");
     let axes_labels = [tr!("material.editor.axes_numeric"), tr!("material.editor.axes_wood")];
     let models = [tr!("material.editor.isotropic"), tr!("material.editor.orthotropic")];
@@ -424,10 +468,16 @@ fn property_rows(ui: &mut egui::Ui, property: &mut PropertyDraft, sources: &[Sou
     }
     fields.extend(property.values.iter_mut().zip(&value_fields).map(|(value, (id, target, label))| material_text(id, label, value).target(target)));
     let conditions = property.conditions.iter_mut().zip(&condition_fields).map(|(value, (id, label))| material_text(id, label, value)).collect();
-    fields.extend([
-        Field::choice(&source_id, tr!("ui.material_review.source"), &mut selected, &labels),
-        Field::section(&conditions_id, tr!("ui.material_review.conditions"), false, conditions),
-    ]);
+    if sources.is_empty() {
+        fields.push(Field::hint(&source_id, &source_required));
+    } else {
+        fields.push(Field::choice(&source_id, tr!("ui.material_review.source"), &mut selected, &source_refs).with_help(&source_hint));
+        fields.push(Field::hint(&source_hint_id, &source_hint));
+        if unknown {
+            fields.push(Field::error_status(&source_unknown_id, &source_required));
+        }
+    }
+    fields.push(Field::section(&conditions_id, tr!("ui.material_review.conditions"), false, conditions));
     let id = format!("physical:property:{kind}");
     let target = format!("{id}:remove");
     render(
@@ -442,8 +492,11 @@ fn property_rows(ui: &mut egui::Ui, property: &mut PropertyDraft, sources: &[Sou
         property.axes = if axes == 1 { MaterialAxes::WoodLrt } else { MaterialAxes::Material123 };
     }
     property.set_elasticity_model(model == 1);
-    if selected != before {
-        property.source_id = selected.checked_sub(1).and_then(|i| sources.get(i)).map(|s| s.id.clone()).unwrap_or_default();
+    if selected != before
+        && let Some(index) = selected.checked_sub(usize::from(unknown))
+        && let Some(source) = sources.get(index)
+    {
+        property.source_id = source.id.clone();
     }
     remove
 }
@@ -535,13 +588,21 @@ fn card_rows(ui: &mut egui::Ui, card: &mut CardDraft, density_g_cm3: &str) {
     let mut family = FAMILIES.iter().position(|v| v == &card.family).unwrap_or(0);
     let labels =
         ["material.editor.other", "material.editor.metal", "material.editor.polymer", "material.editor.wood", "material.editor.glass"].map(tr_by_id);
+    let designation_hint = tr!("material.editor.designation_hint").to_string();
+    let designation_before = card.designation.clone();
     render(
         ui,
         [
-            material_text("material:field:designation", tr!("material.editor.designation"), &mut card.designation),
+            Field::text("material:field:designation", tr!("material.editor.designation"), &mut card.designation, "1.4404")
+                .target("material:field:designation")
+                .with_help(&designation_hint),
+            Field::hint("material:designation_hint", &designation_hint),
             Field::choice("physical:family", tr!("material.editor.family"), &mut family, &labels),
         ],
     );
+    if card.designation != designation_before {
+        card.designation_edited = true;
+    }
     card.family = FAMILIES.get(family).copied().unwrap_or(Family::Other);
     source_rows(ui, card);
     let mut remove = None;
@@ -553,14 +614,20 @@ fn card_rows(ui: &mut egui::Ui, card: &mut CardDraft, density_g_cm3: &str) {
     if let Some(i) = remove {
         card.properties.remove(i);
     }
-    let labels: Vec<_> = KINDS.iter().map(|kind| tr_by_id(&format!("ui.material_review.{kind}")).to_string()).collect();
-    let refs: Vec<_> = labels.iter().map(String::as_str).collect();
-    render(ui, [Field::choice("physical:add_kind", tr!("material.editor.add_property"), &mut card.add_kind, &refs)]);
-    let kind = KINDS.get(card.add_kind).copied().unwrap_or("density");
-    let mut add_property = false;
-    render(ui, [Field::action("physical:add_property", tr!("Add"), card.properties.iter().all(|p| p.kind != kind), &mut add_property)]);
-    if add_property {
-        card.add_property(kind, density_g_cm3);
+    let available = card.addable_kinds();
+    if !available.is_empty() {
+        if card.add_kind >= available.len() {
+            card.add_kind = 0;
+        }
+        let labels: Vec<_> = available.iter().map(|kind| tr_by_id(&format!("ui.material_review.{kind}")).to_string()).collect();
+        let refs: Vec<_> = labels.iter().map(String::as_str).collect();
+        render(ui, [Field::choice("physical:add_kind", tr!("material.editor.add_property"), &mut card.add_kind, &refs)]);
+        let kind = available.get(card.add_kind).copied().unwrap_or("density");
+        let mut add_property = false;
+        render(ui, [Field::action("physical:add_property", tr!("Add"), true, &mut add_property)]);
+        if add_property {
+            card.add_property(kind, density_g_cm3);
+        }
     }
 }
 
@@ -641,7 +708,6 @@ pub(crate) fn rows(app: &mut SolveApp, ui: &mut egui::Ui, index: &mut usize, edi
             .copied_appearance
             .as_ref()
             .map(|look| [Report::Note("physical_appearance".into(), format!("{}: {}", tr!("material.editor.preserved_appearance"), look.name))]);
-        let card_was_enabled = draft.card_enabled;
         let mut fields = vec![
             Field::hint("physical_edit", tr!("material.editor.scope")),
             material_text("material:field:name", tr!("Name"), &mut draft.name),
@@ -652,8 +718,10 @@ pub(crate) fn rows(app: &mut SolveApp, ui: &mut egui::Ui, index: &mut usize, edi
         }
         fields.push(Field::toggle("physical:engineering_card", tr!("material.editor.engineering_card"), &mut draft.card_enabled));
         render(ui, fields);
-        if !card_was_enabled && draft.card_enabled && draft.card.designation.is_empty() {
-            draft.card.designation = draft.name.clone();
+        // Designation is required by the card format. Until the person edits it, it tracks the
+        // material name, including a name typed after the card is ticked.
+        if draft.card_enabled && !draft.card.designation_edited && draft.card.designation != draft.name {
+            draft.card.designation.clone_from(&draft.name);
         }
         let (note_id, note) = if draft.card_enabled {
             card_rows(ui, &mut draft.card, &draft.density);

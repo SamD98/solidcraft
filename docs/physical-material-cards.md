@@ -86,9 +86,12 @@ The graphical draft has optional engineering properties, all nine property types
 isotropic and orthotropic elasticity, material-local axes, source metadata and
 per-property temperature, moisture, strain rate and state. Numeric fields show
 SI units and accept scientific notation. Missing properties and empty optional
-conditions remain unknown. Adding a property leaves its required values blank;
-Save refuses incomplete or invalid constants rather than creating measured data.
-Source IDs remain stable in the form; source titles, type, license and reference
+conditions remain unknown. Adding Density copies the material's assigned density
+into that property, converted to kg/m³. Every other property starts with its
+required values blank. Save refuses incomplete or invalid constants rather than
+creating measured data. Source IDs remain stable in the form, including an id
+that is not one of the card's sources; that property cannot be saved until a
+source on the card is chosen. Source titles, type, license and reference
 are editable. Sources still in use cannot be removed. Changing elasticity model
 clears its numeric draft fields and requires explicit values for the new model.
 

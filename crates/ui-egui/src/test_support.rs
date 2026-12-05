@@ -237,8 +237,11 @@ pub(crate) fn capture_tool_panel_with_card(app: &mut SolveApp, path: std::ffi::O
         } else if index == 5 {
             events.push(egui::Event::PointerGone);
         }
-        let frame = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| crate::dialogs::show(app, ui.ctx()));
+        let mut frame =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| crate::dialogs::show(app, ui.ctx()));
         crate::ui_kit::test_textures_update(&mut textures, &frame.textures_delta);
+        // A dropped delta with unapplied uploads asserts in debug; the raster already copied them.
+        frame.textures_delta.clear();
         if index == 6 {
             let rect = crate::scenario::rect_of("dialog:header").unwrap().union(crate::scenario::rect_of("dialog:footer").unwrap());
             crate::ui_kit::test_raster(&ctx, frame.shapes, frame.pixels_per_point, rect.expand(5.0), &textures).save(&path).unwrap();

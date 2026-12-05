@@ -203,7 +203,12 @@ fn hostile_units_sources_fields_and_budgets_are_rejected() {
     assert!(validate_card(&bad).is_err());
     let mut bad = valid.clone();
     bad["properties"][0]["source_id"] = json!("unknown");
-    assert!(validate_card(&bad).is_err());
+    let err = validate_card(&bad).unwrap_err().to_string();
+    assert!(err.contains("unknown source_id"), "{err}");
+    let mut bad = valid.clone();
+    bad["designation"] = json!("");
+    let err = validate_card(&bad).unwrap_err().to_string();
+    assert!(err.starts_with("designation:"), "{err}");
     let mut bad = valid.clone();
     bad["properties"] = json!([valid["properties"][0], valid["properties"][0]]);
     assert!(validate_card(&bad).is_err());

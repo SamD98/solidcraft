@@ -1108,6 +1108,7 @@ fn a_new_cards_density_takes_the_assigned_density_and_can_be_saved() {
     draft.card.add_property("density", &draft.density);
     let density = draft.card.properties.iter().find(|p| p.kind == "density").expect("a density property");
     assert_eq!(density.values, vec!["7850".to_string()]);
+    assert!(!draft.card.addable_kinds().contains(&"density"));
     assert_eq!(draft.card.sources.len(), 1, "{:?}", draft.card.sources);
     let source = &draft.card.sources[0];
     assert_eq!(source.kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
@@ -1140,6 +1141,140 @@ fn a_new_cards_density_takes_the_assigned_density_and_can_be_saved() {
 
 fn source_id(card: &crate::material_editor::CardDraft) -> String {
     card.sources.first().map(|s| s.id.clone()).unwrap_or_default()
+}
+
+/// #12219: the engineering-card editor explains Designation, copies assigned density into a
+/// Density property, does not offer that property again, and can be saved with a User supplied
+/// source (a datasheet or personal knowledge) instead of a literature citation.
+#[test]
+fn engineering_card_explains_designation_copies_density_and_can_be_saved() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 900, "height": 2200}));
+    h.app.start("material.assign");
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"material:new"}})).unwrap();
+    // Tick the card before the name. Designation stays in step with the name until it is edited.
+    h.step(&json!({"click":{"handle":"dialog:checkbox:Engineering property card"}})).unwrap();
+    h.frames(2);
+    assert!(physical_editor(&mut h).draft.as_ref().unwrap().card.designation.is_empty());
+    physical_type(&mut h, "name", "V4A stainless steel");
+    physical_type(&mut h, "density", "7.85");
+    h.frames(2);
+    let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+    assert_eq!(draft.card.designation, "V4A stainless steel");
+    assert!(!draft.card.designation_edited);
+    assert!(
+        h.widget(
+            "Required. The grade, standard or trade name of this card, such as 1.4404 or AISI 316L. It can differ from the material's library name."
+        )
+        .is_some()
+    );
+    h.step(&json!({"click":{"handle":"dialog:action:physical:add_property"}})).unwrap();
+    h.frames(3);
+    {
+        let doc = h.app.session.doc.clone();
+        let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+        let density = draft.card.properties.iter().find(|p| p.kind == "density").expect("density property");
+        assert_eq!(density.values, vec!["7850".to_string()], "assigned density is copied into the property");
+        assert_eq!(draft.card.sources.len(), 1);
+        assert_eq!(draft.card.sources[0].kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
+        assert_eq!(density.source_id, draft.card.sources[0].id);
+        assert!(!draft.card.addable_kinds().contains(&"density"), "{:?}", draft.card.addable_kinds());
+        assert_eq!(draft.card.addable_kinds().first().copied(), Some("elasticity"));
+        let result = draft.command(&doc);
+        assert!(result.is_ok(), "{result:?}");
+    }
+    h.step(&json!({"click":{"handle":"dialog:card_header:Density"}})).unwrap();
+    h.frames(2);
+    assert!(h.widget("Elasticity").is_some(), "the add-property menu moves on to the next kind");
+    assert!(h.widget("User supplied").is_some(), "the property names the user-supplied source, not an opaque id");
+    assert!(
+        h.widget("Each value cites a source. User supplied covers a datasheet or your own knowledge; a published citation is optional.").is_some(),
+        "the source note sits with the property's Source menu"
+    );
+    assert!(h.widget("7850").is_some(), "the copied density is shown on the property");
+    h.step(&json!({"widget":"Elasticity","near":"Add property"})).unwrap();
+    h.frames(2);
+    assert!(scenario::handle_at("dialog:Add property:Density").is_none(), "Density is not in the add-property menu");
+    assert!(scenario::handle_at("dialog:Add property:Elasticity").is_some());
+    if let Some(path) = std::env::var_os("SOLIDCRAFT_MATERIAL_CARD_EVIDENCE") {
+        let path = std::path::PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        crate::test_support::capture_tool_panel_with_card(&mut h.app, path.as_os_str().to_owned(), Some("Density"));
+    }
+    // A published citation is not required: Save stores the card.
+    h.step(&json!({"click":{"handle":"material:save"}})).unwrap();
+    h.frames(2);
+    assert!(!physical_editor(&mut h).editing());
+    let saved = h.app.session.doc.user_material("V4A stainless steel").unwrap();
+    let card = saved.physical_card.as_ref().unwrap().card();
+    assert_eq!(card.designation, "V4A stainless steel");
+    assert_eq!(card.properties.len(), 1);
+    assert_eq!(card.properties[0].data, solidcraft_engine::doc::physical_material::PropertyData::Density { kg_m3: 7850.0 });
+    assert_eq!(card.sources[0].kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
+}
+
+/// Clearing Designation, or pointing a property at a source the card does not have, stays
+/// invalid. The dialog explains both instead of showing the validator's field syntax.
+#[test]
+fn engineering_card_explains_a_blank_designation_and_an_unknown_source() {
+    let h = fixture();
+    let doc = h.app.session.doc.clone();
+    let mut editor = crate::material_editor::Editor::default();
+    editor.begin(&doc, None, false);
+    let draft = editor.draft.as_mut().unwrap();
+    draft.name = "V4A stainless steel".into();
+    draft.density = "7.85".into();
+    draft.card_enabled = true;
+    draft.card.designation = "1.4404".into();
+    draft.card.designation_edited = true;
+    draft.card.add_property("density", &draft.density);
+    draft.card.designation.clear();
+    let err = draft.command(&doc).unwrap_err();
+    assert!(err.contains("designation") || err.contains("Designation") || err.contains("grade"), "{err}");
+    assert!(!err.contains("expected nonempty"), "{err}");
+    draft.card.designation = "1.4404".into();
+    draft.card.properties[0].source_id = "not-on-the-card".into();
+    let err = draft.command(&doc).unwrap_err();
+    assert!(err.contains("User supplied"), "{err}");
+    assert!(!err.contains("unknown source_id"), "{err}");
+}
+
+/// Drawing the editor must not replace an unknown source id with the card's first source.
+/// The id stays visible, Save stays refused, and the person picks a source on the card.
+#[test]
+fn engineering_card_keeps_an_unknown_source_visible() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 900, "height": 2200}));
+    h.app.start("material.assign");
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"material:new"}})).unwrap();
+    h.step(&json!({"click":{"handle":"dialog:checkbox:Engineering property card"}})).unwrap();
+    physical_type(&mut h, "name", "V4A stainless steel");
+    physical_type(&mut h, "density", "7.85");
+    h.frames(2);
+    {
+        let draft = physical_editor(&mut h).draft.as_mut().unwrap();
+        draft.card.designation = "1.4404".into();
+        draft.card.designation_edited = true;
+        draft.card.add_property("density", &draft.density);
+        draft.card.properties[0].source_id = "datasheet-42".into();
+    }
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"dialog:card_header:Density"}})).unwrap();
+    h.frames(2);
+    {
+        let doc = h.app.session.doc.clone();
+        let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+        assert_eq!(draft.card.properties[0].source_id, "datasheet-42", "the editor must not rewrite the source");
+        assert!(draft.command(&doc).is_err());
+    }
+    assert!(h.widget("datasheet-42").is_some(), "the unknown source stays in the Source menu");
+    assert!(h.widget("Choose a source for this property. User supplied covers a datasheet or your own knowledge.").is_some());
 }
 
 fn configuration_cells() -> Harness {
