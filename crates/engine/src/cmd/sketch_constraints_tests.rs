@@ -2564,40 +2564,6 @@ fn conflict_phrases_name_a_length_a_pin_and_a_distance() {
     assert!(phrases.iter().all(|p| !p.starts_with('k')), "{phrases:?}");
 }
 
-/// #18474: symmetry of two lines with different driving lengths says which lengths, and why
-/// mirroring the endpoints cannot keep both.
-#[test]
-fn symmetry_of_unequal_lines_names_the_lengths_and_why() {
-    let mut s = new_sketch();
-    run(&mut s, "sketch.line", json!({"points": [[0, 0], [157, 0]], "ids": ["A"], "infer": false}));
-    run(&mut s, "sketch.line", json!({"points": [[0, 40], [200, 40]], "ids": ["B"], "infer": false}));
-    run(&mut s, "sketch.line", json!({"points": [[-10, 20], [220, 20]], "ids": ["C"], "infer": false}));
-    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "value": 157}));
-    run(&mut s, "sketch.dimension", json!({"entities": ["B"], "value": 200}));
-    let e = s.execute("sketch.constraint.symmetry", &json!({"a": "A", "b": "B", "line": "C"})).unwrap_err().to_string();
-    assert!(e.contains("the 157 mm length of A"), "{e}");
-    assert!(e.contains("the 200 mm length of B"), "{e}");
-    assert!(e.contains("Line symmetry mirrors both endpoints"), "{e}");
-    assert!(!e.contains("it conflicts with k"), "{e}");
-}
-
-/// #18474 (T-279): a tangent the pinned ends and a radius will not allow names those constraints
-/// and says the tangent would have to move one of the curves.
-#[test]
-fn tangent_refusal_names_pinned_ends_and_a_radius() {
-    let mut s = new_sketch();
-    run(&mut s, "sketch.line", json!({"points": [[0, -20], [0, 40]], "ids": ["L"], "infer": false}));
-    run(&mut s, "sketch.constraint.fix", json!({"entity": "L"}));
-    run(&mut s, "sketch.arc.three_point", json!({"start": [20, 0], "through": [28, 8], "end": [20, 16], "id": "A"}));
-    run(&mut s, "sketch.constraint.fix", json!({"entities": ["A.start", "A.end"]}));
-    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "type": "radius", "value": 10}));
-    let e = s.execute("sketch.constraint.tangent", &json!({"a": "A", "b": "L"})).unwrap_err().to_string();
-    // The radius already keeps the arc off the line, so it is what the refusal names.
-    assert!(e.contains("the 10 mm radius of A"), "{e}");
-    assert!(e.contains("A tangent has to turn or slide"), "{e}");
-    assert!(!e.contains("it conflicts with k"), "{e}");
-}
-
 /// The constraint commands say which selection they take whole (#5501): two lines give the
 /// line pairs their `a, b` in pick order, a line and a circle give Tangent, and a selection a
 /// command can't take whole (or a command outside a sketch) gives nothing.

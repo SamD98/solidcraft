@@ -469,6 +469,9 @@ fn point_error_id<'a>(text: &'a str, reason: &str) -> Option<&'a str> {
     (rest == reason).then_some(id)
 }
 
+/// Translate known engine error messages using i18n keys.
+/// If the error message is not recognized, returns it unchanged.
+/// A sketch conflict is filled from the clauses kept with that sentence.
 pub fn tr_engine_error(error: &str) -> String {
     use solidcraft_ui_text::{format, tr_by_id};
     // `EngineError::BadParams` carries `invalid parameters for `<command>`: ` in front.

@@ -3587,7 +3587,7 @@ fn fill_phrase(template: &str, args: &[(&str, &str)]) -> String {
 /// One conflicting constraint in the words a person can match to the sketch (#18474).
 /// A driving dimension keeps its parameter name, such as `d3`, so a distance on the sketch
 /// can be found. `units` is the design's unit string; lengths are stored in millimetres.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn conflict_phrase(sk: &Sketch, c: &solidcraft_sketch::Constraint, units: &str) -> String {
     shown_clause(&clause_of(sk, c, units))
 }
