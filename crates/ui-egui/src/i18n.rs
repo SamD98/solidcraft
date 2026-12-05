@@ -473,8 +473,9 @@ pub fn tr_engine_error(error: &str) -> String {
     use solidcraft_ui_text::{format, tr_by_id};
     // `EngineError::BadParams` carries `invalid parameters for `<command>`: ` in front.
     let text = error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text);
-    // The engine kept the arguments of a sketch conflict. Fill the catalog here, where this
-    // thread's language is the one on screen, instead of splitting the English sentence.
+    // The engine kept the arguments of a sketch conflict, keyed by this sentence. Fill the
+    // catalog here, where this thread's language is the one on screen. A second call, such as
+    // a redraw, still finds them.
     if let Some(message) = solidcraft_engine::cmd::sketch_conflict_translated(text) {
         return message;
     }
@@ -779,7 +780,10 @@ mod tests {
         let awkward = solidcraft_ui_text::format("sketch.conflict.parallel", &[("a", "line, and more"), ("b", "B and C")]);
         assert!(awkward.contains("line, and more") && awkward.contains("B and C"), "{awkward}");
         let ja = super::tr_engine_error(body);
+        let again = super::tr_engine_error(body);
+        assert_eq!(ja, again, "a redraw translates the same conflict again");
         assert!(ja.contains("A の 157 mm の長さ"), "{ja}");
+        assert!(again.contains("A の 157 mm の長さ"), "{again}");
         assert!(ja.contains("線の対称は端点も鏡写し"), "{ja}");
         assert!(!ja.contains("length of"), "{ja}");
     }

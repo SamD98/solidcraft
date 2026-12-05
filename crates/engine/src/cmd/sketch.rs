@@ -3867,7 +3867,7 @@ fn conflict_why(sk: &Sketch, new: &[String], conflicts: &[String]) -> Option<&'s
 /// and entity, then why, when the new constraint's kind makes the reason plain (#18474).
 /// The sentence is what a log or the command line shows. The same clauses are kept, with their
 /// arguments, so the window can say them in the language it is showing without taking the
-/// sentence apart.
+/// sentence apart. A later redraw finds them by this sentence.
 fn conflict_message(sk: &Sketch, ids: &[String], new: &[String], units: &str) -> String {
     let clauses: Vec<(Piece, Option<String>)> =
         ids.iter().filter_map(|id| sk.constraints.iter().find(|c| &c.id == id).map(|c| clause_of(sk, c, units))).collect();
@@ -3920,34 +3920,52 @@ struct RememberedConflict {
     why: Option<&'static str>,
 }
 
-thread_local! {
-    static REMEMBERED_CONFLICT: std::cell::RefCell<Option<RememberedConflict>> = const { std::cell::RefCell::new(None) };
+/// How many recent conflict sentences keep their clauses. A toast is drawn more than once, and
+/// the lookup can be on another thread than the command, so the sentence is the key and a read
+/// does not drop the entry. The UI receives the error as text (`Result<Value, String>`), so the
+/// clauses cannot ride on [`EngineError`] without changing that boundary.
+const CONFLICT_CACHE_CAP: usize = 8;
+
+fn conflict_cache() -> &'static std::sync::Mutex<std::collections::VecDeque<RememberedConflict>> {
+    static CACHE: std::sync::Mutex<std::collections::VecDeque<RememberedConflict>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+    &CACHE
+}
+
+fn lock_conflict_cache() -> std::sync::MutexGuard<'static, std::collections::VecDeque<RememberedConflict>> {
+    match conflict_cache().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 fn remember_conflict(text: String, clauses: Vec<(Piece, Option<String>)>, why: Option<&'static str>) {
-    REMEMBERED_CONFLICT.with(|slot| slot.replace(Some(RememberedConflict { text, clauses, why })));
+    let mut cache = lock_conflict_cache();
+    if let Some(existing) = cache.iter_mut().find(|entry| entry.text == text) {
+        existing.clauses = clauses;
+        existing.why = why;
+        return;
+    }
+    if cache.len() >= CONFLICT_CACHE_CAP {
+        cache.pop_front();
+    }
+    cache.push_back(RememberedConflict { text, clauses, why });
 }
 
-/// `text` again in this thread's language, when it is the sketch-conflict sentence just built
-/// on this thread. The window calls this while showing a language; the arguments never have to
-/// be read back out of the English. `None` when `text` is some other error.
+/// `text` again in this thread's language, when it is a sketch-conflict sentence built on any
+/// thread. The window calls this while showing a language; the arguments never have to be read
+/// back out of the English. The entry stays, so a redraw translates it again. `None` when
+/// `text` is some other error.
 pub fn sketch_conflict_translated(text: &str) -> Option<String> {
-    REMEMBERED_CONFLICT.with(|slot| {
-        let (why, clauses) = {
-            let remembered = slot.borrow();
-            let remembered = remembered.as_ref()?;
-            if remembered.text != text {
-                return None;
-            }
-            (remembered.why, remembered.clauses.clone())
-        };
-        let _ = slot.borrow_mut().take();
-        // No catalog (a headless test): `format` would return the id. Keep the sentence already built.
-        if solidcraft_ui_text::format("sketch.conflict.with", &[]) == "sketch.conflict.with" {
-            return Some(text.to_string());
-        }
-        Some(assemble(&clauses, why, render_catalog))
-    })
+    let (why, clauses) = {
+        let cache = lock_conflict_cache();
+        let remembered = cache.iter().rev().find(|entry| entry.text == text)?;
+        (remembered.why, remembered.clauses.clone())
+    };
+    // No catalog (a headless test): `format` would return the id. Keep the sentence already built.
+    if solidcraft_ui_text::format("sketch.conflict.with", &[]) == "sketch.conflict.with" {
+        return Some(text.to_string());
+    }
+    Some(assemble(&clauses, why, render_catalog))
 }
 
 /// The catalog message, or its id when no catalog is installed. Unlike [`say`], this does not

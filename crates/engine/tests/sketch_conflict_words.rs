@@ -73,3 +73,22 @@ fn an_inch_design_names_lengths_in_inches() {
     assert!(e.contains("the 2 in length of B"), "{e}");
     assert!(!e.contains(" mm "), "{e}");
 }
+
+/// The clauses stay after they are read, so a second translation of the same sentence (a
+/// redraw, or a lookup on another thread) is not the bare English fallback.
+#[test]
+fn the_same_conflict_sentence_translates_twice() {
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [157, 0]], "ids": ["A"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 40], [200, 40]], "ids": ["B"], "infer": false}));
+    run(&mut s, "sketch.line", json!({"points": [[-10, 20], [220, 20]], "ids": ["C"], "infer": false}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "value": 157}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["B"], "value": 200}));
+    let e = s.execute("sketch.constraint.symmetry", &json!({"a": "A", "b": "B", "line": "C"})).unwrap_err().to_string();
+    let body = e.split_once("`: ").map(|(_, body)| body).unwrap_or(e.as_str());
+    let once = solidcraft_engine::cmd::sketch_conflict_translated(body).expect("the sentence is a remembered conflict");
+    let twice = solidcraft_engine::cmd::sketch_conflict_translated(body).expect("the second lookup still finds it");
+    assert_eq!(once, twice);
+    assert!(once.contains("the 157 mm length of A"), "{once}");
+    assert!(twice.contains("the 157 mm length of A"), "{twice}");
+}
