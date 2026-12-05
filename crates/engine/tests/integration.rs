@@ -21,6 +21,8 @@ mod shell_regressions;
 mod sketch3d_profiles;
 #[path = "sketch_analysis.rs"]
 mod sketch_analysis;
+#[path = "sketch_conflict_words.rs"]
+mod sketch_conflict_words;
 #[path = "sketch_drag_target.rs"]
 mod sketch_drag_target;
 #[path = "step_merge_regressions.rs"]
