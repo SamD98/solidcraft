@@ -3819,9 +3819,6 @@ fn pattern_names(sk: &Sketch, kind: &ConstraintKind) -> String {
     if names.is_empty() { "the sketch".into() } else { names.join(" and ") }
 }
 
-/// Why a just-added constraint cannot be placed, when the kind of constraint makes the reason
-/// plain. The value is a `sketch.conflict.why.*` message id, filled by [`say`].
-
 fn is_direction(kind: &ConstraintKind) -> bool {
     matches!(
         kind,
@@ -3837,6 +3834,8 @@ fn is_direction(kind: &ConstraintKind) -> bool {
     )
 }
 
+/// Why a just-added constraint cannot be placed, when the kind makes the reason plain.
+/// The value is a `sketch.conflict.why.*` message id, filled by [`say`].
 fn conflict_why(sk: &Sketch, new: &[String], conflicts: &[String]) -> Option<&'static str> {
     let added: Vec<&solidcraft_sketch::Constraint> = sk.constraints.iter().filter(|c| new.iter().any(|id| id == &c.id)).collect();
     if added.iter().any(|c| matches!(&c.kind, ConstraintKind::Tangent { .. })) {
