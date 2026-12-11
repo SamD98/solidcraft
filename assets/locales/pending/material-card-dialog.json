@@ -1,0 +1,50 @@
+{
+  "en": {
+    "material.editor.designation_hint": "Required. The grade, standard or trade name of this card, such as 1.4404 or AISI 316L. It can differ from the material's library name.",
+    "material.editor.designation_required": "Enter a designation: the grade, standard or trade name of this card.",
+    "material.editor.source_hint": "Each value cites a source. User supplied covers a datasheet or your own knowledge; a published citation is optional.",
+    "material.editor.source_required": "Choose a source for this property. User supplied covers a datasheet or your own knowledge."
+  },
+  "ar": {
+    "material.editor.designation_hint": "مطلوب. درجة هذه البطاقة أو اسمها القياسي أو التجاري، مثل 1.4404 أو AISI 316L. يمكن أن يختلف عن اسم المادة في المكتبة.",
+    "material.editor.designation_required": "أدخل التسمية المعيارية: درجة هذه البطاقة أو اسمها القياسي أو التجاري.",
+    "material.editor.source_hint": "كل قيمة تذكر مصدرها. من المستخدم يناسب ورقة بيانات أو معرفتك الخاصة، والاستشهاد المنشور اختياري.",
+    "material.editor.source_required": "اختر مصدرًا لهذه الخاصية. من المستخدم يناسب ورقة بيانات أو معرفتك الخاصة."
+  },
+  "de": {
+    "material.editor.designation_hint": "Erforderlich. Die Güte, Norm- oder Handelsbezeichnung dieser Karte, zum Beispiel 1.4404 oder AISI 316L. Sie kann vom Namen des Werkstoffs in der Bibliothek abweichen.",
+    "material.editor.designation_required": "Geben Sie eine Bezeichnung ein: die Güte, Norm- oder Handelsbezeichnung dieser Karte.",
+    "material.editor.source_hint": "Jeder Wert nennt eine Quelle. Vom Benutzer angegeben passt zu einem Datenblatt oder eigenem Wissen; ein veröffentlichter Nachweis ist optional.",
+    "material.editor.source_required": "Wählen Sie eine Quelle für diese Eigenschaft. Vom Benutzer angegeben passt zu einem Datenblatt oder eigenem Wissen."
+  },
+  "he": {
+    "material.editor.designation_hint": "חובה. דרגה, שם תקן או שם מסחרי של כרטיס זה, למשל 1.4404 או AISI 316L. הוא יכול להיות שונה משם החומר בספרייה.",
+    "material.editor.designation_required": "הזינו סימון תקני: דרגה, שם תקן או שם מסחרי של כרטיס זה.",
+    "material.editor.source_hint": "כל ערך מציין מקור. סופק על ידי המשתמש מתאים לגיליון נתונים או לידע שלכם; ציטוט שפורסם הוא רשות.",
+    "material.editor.source_required": "בחרו מקור למאפיין זה. סופק על ידי המשתמש מתאים לגיליון נתונים או לידע שלכם."
+  },
+  "ja": {
+    "material.editor.designation_hint": "必須です。このカードの等級、規格名または商品名です。例: 1.4404、AISI 316L。ライブラリの材料名と違っていても構いません。",
+    "material.editor.designation_required": "材料名称を入力してください。このカードの等級、規格名または商品名です。",
+    "material.editor.source_hint": "各値には出典が必要です。ユーザー提供はデータシートやご自身の知識に使えます。文献の引用は任意です。",
+    "material.editor.source_required": "この特性の出典を選んでください。ユーザー提供はデータシートやご自身の知識に使えます。"
+  },
+  "ko": {
+    "material.editor.designation_hint": "필수입니다. 이 카드의 등급, 규격명 또는 상품명입니다. 예: 1.4404, AISI 316L. 라이브러리의 재료 이름과 달라도 됩니다.",
+    "material.editor.designation_required": "규격 명칭을 입력하세요. 이 카드의 등급, 규격명 또는 상품명입니다.",
+    "material.editor.source_hint": "각 값은 출처를 밝힙니다. 사용자 제공은 데이터시트나 본인의 지식에 맞습니다. 공개된 문헌 인용은 선택입니다.",
+    "material.editor.source_required": "이 속성의 출처를 선택하세요. 사용자 제공은 데이터시트나 본인의 지식에 맞습니다."
+  },
+  "vi": {
+    "material.editor.designation_hint": "Bắt buộc. Cấp, tên tiêu chuẩn hoặc tên thương mại của thẻ này, ví dụ 1.4404 hoặc AISI 316L. Nó có thể khác tên vật liệu trong thư viện.",
+    "material.editor.designation_required": "Nhập ký hiệu vật liệu: cấp, tên tiêu chuẩn hoặc tên thương mại của thẻ này.",
+    "material.editor.source_hint": "Mỗi giá trị nêu nguồn. Người dùng cung cấp dùng cho bảng dữ liệu hoặc hiểu biết của bạn; trích dẫn đã xuất bản là tùy chọn.",
+    "material.editor.source_required": "Hãy chọn nguồn cho thuộc tính này. Người dùng cung cấp dùng cho bảng dữ liệu hoặc hiểu biết của bạn."
+  },
+  "zh": {
+    "material.editor.designation_hint": "必填。此卡片的牌号、标准名或商品名，例如 1.4404 或 AISI 316L。它可以与材料库中的名称不同。",
+    "material.editor.designation_required": "请输入材料名称：此卡片的牌号、标准名或商品名。",
+    "material.editor.source_hint": "每个数值都要注明来源。用户提供适用于数据表或您自己的了解；公开文献引用是可选的。",
+    "material.editor.source_required": "请为此属性选择来源。用户提供适用于数据表或您自己的了解。"
+  }
+}

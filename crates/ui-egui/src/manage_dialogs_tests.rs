@@ -760,6 +760,88 @@ fn invalid_named_parameter_draft_stays_pending_until_the_expression_is_valid() {
     assert!(scenario::handle_at("param:new:name").is_some(), "successful add focuses the next draft name");
 }
 
+fn evidence_file(name: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("SOLIDCRAFT_MATERIAL_CARD_EVIDENCE")?;
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Some(dir.join(name))
+}
+
+fn dismiss_recovery(app: &mut crate::SolveApp) {
+    if !app.recoverable.is_empty() {
+        let _ = crate::recovery_ui::answer(app, "later", None);
+    }
+    app.home.open = false;
+}
+
+/// Whole window at `size`, one pixel per point. A fresh context keeps the font atlas in the
+/// texture deltas. Opens Density, then scrolls Save into the dialog body. Not a crop or a rescale.
+fn capture_window(app: &mut crate::SolveApp, path: &std::path::Path, size: egui::Vec2) -> (u32, u32) {
+    dismiss_recovery(app);
+    let ctx = crate::fonts::test_context();
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let mut textures = std::collections::HashMap::new();
+    let mut last = None;
+    let mut pressing = false;
+    for index in 0..20 {
+        let mut events = Vec::new();
+        let viewport = scenario::rect_of("dialog:body:viewport");
+        let header = scenario::rect_of("dialog:card_header:Density");
+        let note = scenario::rect_of("dialog:hint:density:source_hint");
+        let save = scenario::rect_of("material:save");
+        let wheel = |events: &mut Vec<egui::Event>, at: egui::Pos2, delta: f32| {
+            if delta.abs() < 1.0 {
+                return;
+            }
+            events.push(egui::Event::PointerMoved(at));
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, delta.clamp(-220.0, 220.0)),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            });
+        };
+        if pressing {
+            if let Some(pos) = scenario::handle_at("dialog:card_header:Density") {
+                events.push(egui::Event::PointerMoved(pos));
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            }
+            pressing = false;
+        } else if note.is_none() {
+            if let (Some(viewport), Some(header)) = (viewport, header)
+                && !viewport.contains_rect(header)
+            {
+                let delta =
+                    if header.bottom() > viewport.bottom() { viewport.bottom() - header.bottom() - 8.0 } else { viewport.top() - header.top() + 8.0 };
+                wheel(&mut events, viewport.center(), delta);
+            } else if let Some(pos) = scenario::handle_at("dialog:card_header:Density") {
+                events.push(egui::Event::PointerMoved(pos));
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                pressing = true;
+            }
+        } else if let (Some(viewport), Some(save)) = (viewport, save)
+            && !viewport.contains_rect(save)
+        {
+            wheel(&mut events, viewport.center(), viewport.bottom() - save.bottom() - 12.0);
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(bounds), events, time: Some(index as f64 / 60.0), focused: true, ..Default::default() },
+            |ui| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+        );
+        crate::ui_kit::test_textures_update(&mut textures, &output.textures_delta);
+        output.textures_delta.clear();
+        last = Some(output);
+    }
+    let output = last.expect("a frame");
+    let image = crate::ui_kit::test_raster(&ctx, output.shapes, 1.0, bounds, &textures);
+    image.save(path).unwrap();
+    image.dimensions()
+}
+
 fn scroll_card(h: &mut Harness, delta: f32) {
     let viewport = scenario::rect_of("dialog:body:viewport").unwrap();
     h.call("ui.scroll", json!({"x":viewport.center().x,"y":viewport.center().y,"delta":delta}));
@@ -1174,6 +1256,7 @@ fn a_new_cards_density_takes_the_assigned_density_and_can_be_saved() {
     draft.card.add_property("density", &draft.density);
     let density = draft.card.properties.iter().find(|p| p.kind == "density").expect("a density property");
     assert_eq!(density.values, vec!["7850".to_string()]);
+    assert!(!draft.card.addable_kinds().contains(&"density"));
     assert_eq!(draft.card.sources.len(), 1, "{:?}", draft.card.sources);
     let source = &draft.card.sources[0];
     assert_eq!(source.kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
@@ -1206,6 +1289,224 @@ fn a_new_cards_density_takes_the_assigned_density_and_can_be_saved() {
 
 fn source_id(card: &crate::material_editor::CardDraft) -> String {
     card.sources.first().map(|s| s.id.clone()).unwrap_or_default()
+}
+
+/// #12219: the engineering-card editor explains Designation, copies assigned density into a
+/// Density property, does not offer that property again, and can be saved with a User supplied
+/// source (a datasheet or personal knowledge) instead of a literature citation.
+#[test]
+fn engineering_card_explains_designation_copies_density_and_can_be_saved() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 900, "height": 2200}));
+    h.app.start("material.assign");
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"material:new"}})).unwrap();
+    // Tick the card before the name. Designation stays in step with the name until it is edited.
+    h.step(&json!({"click":{"handle":"dialog:checkbox:Engineering property card"}})).unwrap();
+    h.frames(2);
+    assert!(physical_editor(&mut h).draft.as_ref().unwrap().card.designation.is_empty());
+    physical_type(&mut h, "name", "V4A stainless steel");
+    physical_type(&mut h, "density", "7.85");
+    h.frames(2);
+    let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+    assert_eq!(draft.card.designation, "V4A stainless steel");
+    assert!(!draft.card.designation_edited);
+    assert!(
+        h.widget(
+            "Required. The grade, standard or trade name of this card, such as 1.4404 or AISI 316L. It can differ from the material's library name."
+        )
+        .is_some()
+    );
+    h.step(&json!({"click":{"handle":"dialog:action:physical:add_property"}})).unwrap();
+    h.frames(3);
+    {
+        let doc = h.app.session.doc.clone();
+        let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+        let density = draft.card.properties.iter().find(|p| p.kind == "density").expect("density property");
+        assert_eq!(density.values, vec!["7850".to_string()], "assigned density is copied into the property");
+        assert_eq!(draft.card.sources.len(), 1);
+        assert_eq!(draft.card.sources[0].kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
+        assert_eq!(density.source_id, draft.card.sources[0].id);
+        assert!(!draft.card.addable_kinds().contains(&"density"), "{:?}", draft.card.addable_kinds());
+        assert_eq!(draft.card.addable_kinds().first().copied(), Some("elasticity"));
+        let result = draft.command(&doc);
+        assert!(result.is_ok(), "{result:?}");
+    }
+    h.step(&json!({"click":{"handle":"dialog:card_header:Density"}})).unwrap();
+    h.frames(2);
+    assert!(h.widget("Elasticity").is_some(), "the add-property menu moves on to the next kind");
+    assert!(h.widget("User supplied").is_some(), "the property names the user-supplied source, not an opaque id");
+    assert!(
+        h.widget("Each value cites a source. User supplied covers a datasheet or your own knowledge; a published citation is optional.").is_some(),
+        "the source note sits with the property's Source menu"
+    );
+    assert!(h.widget("7850").is_some(), "the copied density is shown on the property");
+    h.step(&json!({"widget":"Elasticity","near":"Add property"})).unwrap();
+    h.frames(2);
+    assert!(scenario::handle_at("dialog:Add property:Density").is_none(), "Density is not in the add-property menu");
+    assert!(scenario::handle_at("dialog:Add property:Elasticity").is_some());
+    // A published citation is not required: Save stores the card.
+    h.step(&json!({"click":{"handle":"material:save"}})).unwrap();
+    h.frames(2);
+    assert!(!physical_editor(&mut h).editing());
+    let saved = h.app.session.doc.user_material("V4A stainless steel").unwrap();
+    let card = saved.physical_card.as_ref().unwrap().card();
+    assert_eq!(card.designation, "V4A stainless steel");
+    assert_eq!(card.properties.len(), 1);
+    assert_eq!(card.properties[0].data, solidcraft_engine::doc::physical_material::PropertyData::Density { kg_m3: 7850.0 });
+    assert_eq!(card.sources[0].kind, solidcraft_engine::doc::physical_material::SourceKind::UserSupplied);
+}
+
+/// Clearing Designation, or pointing a property at a source the card does not have, stays
+/// invalid. The dialog explains both instead of showing the validator's field syntax.
+#[test]
+fn engineering_card_explains_a_blank_designation_and_an_unknown_source() {
+    let h = fixture();
+    let doc = h.app.session.doc.clone();
+    let mut editor = crate::material_editor::Editor::default();
+    editor.begin(&doc, None, false);
+    let draft = editor.draft.as_mut().unwrap();
+    draft.name = "V4A stainless steel".into();
+    draft.density = "7.85".into();
+    draft.card_enabled = true;
+    draft.card.designation = "1.4404".into();
+    draft.card.designation_edited = true;
+    draft.card.add_property("density", &draft.density);
+    draft.card.designation.clear();
+    assert_eq!(draft.command(&doc).unwrap_err(), tr!("material.editor.designation_required").to_string());
+    draft.card.designation = "1.4404".into();
+    draft.card.properties[0].source_id = "not-on-the-card".into();
+    assert_eq!(draft.command(&doc).unwrap_err(), tr!("material.editor.source_required").to_string());
+}
+
+/// Drawing the editor must not replace an unknown source id with the card's first source.
+/// The id stays visible, Save stays refused, and the person picks a source on the card.
+#[test]
+fn engineering_card_keeps_an_unknown_source_visible() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 900, "height": 2200}));
+    h.app.start("material.assign");
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"material:new"}})).unwrap();
+    h.step(&json!({"click":{"handle":"dialog:checkbox:Engineering property card"}})).unwrap();
+    physical_type(&mut h, "name", "V4A stainless steel");
+    physical_type(&mut h, "density", "7.85");
+    h.frames(2);
+    {
+        let draft = physical_editor(&mut h).draft.as_mut().unwrap();
+        draft.card.designation = "1.4404".into();
+        draft.card.designation_edited = true;
+        draft.card.add_property("density", &draft.density);
+        draft.card.properties[0].source_id = "datasheet-42".into();
+    }
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"dialog:card_header:Density"}})).unwrap();
+    h.frames(2);
+    {
+        let doc = h.app.session.doc.clone();
+        let draft = physical_editor(&mut h).draft.as_ref().unwrap();
+        assert_eq!(draft.card.properties[0].source_id, "datasheet-42", "the editor must not rewrite the source");
+        assert!(draft.command(&doc).is_err());
+    }
+    assert!(h.widget("datasheet-42").is_some(), "the unknown source stays in the Source menu");
+    assert!(h.widget("Choose a source for this property. User supplied covers a datasheet or your own knowledge.").is_some());
+}
+
+fn open_density_card(width: f32, height: f32) -> Harness {
+    let mut h = Harness::new();
+    dismiss_recovery(&mut h.app);
+    h.call("ui.resize", json!({"width": 1280, "height": 1600}));
+    h.app.start("material.assign");
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"material:new"}})).unwrap();
+    physical_type(&mut h, "name", "V4A stainless steel");
+    physical_type(&mut h, "density", "7.85");
+    h.step(&json!({"click":{"handle":"dialog:checkbox:Engineering property card"}})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click":{"handle":"dialog:action:physical:add_property"}})).unwrap();
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"dialog:card_header:Density"}})).unwrap();
+    h.frames(2);
+    h.call("ui.resize", json!({"width": width, "height": height}));
+    h.frames(4);
+    h
+}
+
+fn nudge_scroll(h: &mut Harness, delta: f32) {
+    let viewport = scenario::rect_of("dialog:body:viewport").expect("dialog body");
+    h.call("ui.scroll", json!({"x": viewport.center().x, "y": viewport.center().y, "delta": delta}));
+}
+
+fn reveal_in_body(h: &mut Harness, top: &str, bottom: &str) {
+    for _ in 0..16 {
+        let Some(viewport) = scenario::rect_of("dialog:body:viewport") else { return };
+        let Some(top_rect) = scenario::rect_of(top) else { return };
+        let Some(bottom_rect) = scenario::rect_of(bottom) else { return };
+        let fits = bottom_rect.bottom() - top_rect.top() <= viewport.height();
+        if fits && viewport.contains_rect(top_rect) && viewport.contains_rect(bottom_rect) {
+            return;
+        }
+        let delta = if bottom_rect.bottom() > viewport.bottom() + 1.0 {
+            viewport.bottom() - bottom_rect.bottom() - 12.0
+        } else if fits && top_rect.top() < viewport.top() - 1.0 {
+            viewport.top() - top_rect.top() + 12.0
+        } else {
+            return;
+        };
+        nudge_scroll(h, delta);
+    }
+}
+
+/// Whole-window evidence at 1280×720 and 800×500. Writes PNGs when
+/// `SOLIDCRAFT_MATERIAL_CARD_EVIDENCE` is a directory.
+#[test]
+fn engineering_card_window_keeps_the_source_note_and_save_in_view() {
+    let mut h = open_density_card(1280.0, 720.0);
+    reveal_in_body(&mut h, "dialog:hint:density:source_hint", "material:save");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+    let save = scenario::rect_of("material:save").expect("Save");
+    assert!(window.contains_rect(save), "Save is inside the 1280×720 window: {save:?} {window:?}");
+    {
+        let doc = h.app.session.doc.clone();
+        assert!(physical_editor(&mut h).draft.as_ref().unwrap().command(&doc).is_ok());
+    }
+    if let Some(path) = evidence_file("after-1280x720.png") {
+        assert_eq!(capture_window(&mut h.app, &path, egui::vec2(1280.0, 720.0)), (1280, 720));
+    }
+
+    h.call("ui.resize", json!({"width": 800, "height": 500}));
+    h.frames(4);
+    reveal_in_body(&mut h, "dialog:hint:density:source_hint", "material:save");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    let save = scenario::rect_of("material:save").expect("Save");
+    let viewport = scenario::rect_of("dialog:body:viewport").expect("dialog body");
+    assert!(window.contains_rect(save), "Save stays inside the 800×500 window: {save:?}");
+    assert!(viewport.contains_rect(save), "Save is fully in the dialog: {save:?} {viewport:?}");
+    if let Some(path) = evidence_file("after-800x500.png") {
+        assert_eq!(capture_window(&mut h.app, &path, egui::vec2(800.0, 500.0)), (800, 500));
+    }
+
+    let mut unknown = open_density_card(1280.0, 720.0);
+    {
+        let draft = physical_editor(&mut unknown).draft.as_mut().unwrap();
+        draft.card.properties[0].source_id = "datasheet-42".into();
+    }
+    unknown.frames(3);
+    reveal_in_body(&mut unknown, "dialog:hint:density:source_hint", "material:save");
+    {
+        let doc = unknown.app.session.doc.clone();
+        let draft = physical_editor(&mut unknown).draft.as_ref().unwrap();
+        assert_eq!(draft.card.properties[0].source_id, "datasheet-42");
+        assert_eq!(draft.command(&doc).unwrap_err(), tr!("material.editor.source_required").to_string());
+    }
+    let save = scenario::rect_of("material:save").expect("Save");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+    assert!(window.contains_rect(save), "disabled Save stays on screen: {save:?}");
+    if let Some(path) = evidence_file("after-unknown-source-1280x720.png") {
+        assert_eq!(capture_window(&mut unknown.app, &path, egui::vec2(1280.0, 720.0)), (1280, 720));
+    }
 }
 
 fn configuration_cells() -> Harness {
