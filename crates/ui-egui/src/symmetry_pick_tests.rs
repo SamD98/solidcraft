@@ -6,6 +6,7 @@
 //! A constraint tool's pick may be a body's edge, a mirrored copy's too (#6348), and Collinear's or
 //! Tangent's an origin axis (#15461).
 
+use cad_geom::det::DetMath;
 use cad_values::Vec2;
 use serde_json::json;
 use solidcraft_engine::geom::prelude::*;
@@ -79,6 +80,60 @@ fn box_and_line() -> Harness {
 
 fn centred(h: &Harness) -> bool {
     [point(h, "mid.start"), point(h, "mid.end")].iter().all(|p| (p.x - 5.0).abs() < 1e-6)
+}
+
+/// The number is painted ten pixels right and ten pixels above its picked entity.
+fn marked_position(number: usize) -> [f64; 2] {
+    let rect = crate::scenario::rect_of(&format!("viewport:constraint_pick:{number}")).unwrap_or_else(|| panic!("numbered pick {number}"));
+    [f64::from(rect.center().x) - 10.0, f64::from(rect.center().y) + 10.0]
+}
+
+/// Pending picks stay highlighted and numbered until the constraint runs (#18474).
+#[test]
+fn pending_symmetry_lines_show_their_pick_order_until_applied() {
+    let mut h = between_two_lines();
+    h.app.start("sketch.constraint.symmetry");
+    h.frames(2);
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:1").is_none());
+    for (n, xy) in [[0.0, 10.0], [10.0, 10.0]].into_iter().enumerate() {
+        let at = h.call("ui.at", json!({ "sketch": xy }))["result"].clone();
+        h.step(&json!({ "click": at })).unwrap();
+        h.frames(2);
+        for picked in 1..=n + 1 {
+            assert!(crate::scenario::rect_of(&format!("viewport:constraint_pick:{picked}")).is_some(), "pick {picked} stays marked");
+        }
+        assert!(crate::scenario::rect_of(&format!("viewport:constraint_pick:{}", n + 2)).is_none(), "only completed picks are marked");
+    }
+    let left = [h.at(&json!({ "sketch": [0.0, 0.0] })).unwrap(), h.at(&json!({ "sketch": [0.0, 20.0] })).unwrap()];
+    let right = [h.at(&json!({ "sketch": [10.0, 20.0] })).unwrap(), h.at(&json!({ "sketch": [10.0, 0.0] })).unwrap()];
+    let near_middle = |p: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        (p[0] - mid[0]).det_hypot(p[1] - mid[1]) < 12.0
+    };
+    assert!(near_middle(marked_position(1), left[0], left[1]), "first badge sits on the middle of the left line, not an endpoint");
+    assert!(near_middle(marked_position(2), right[0], right[1]), "second badge sits on the middle of the right line, not an endpoint");
+    let at = h.call("ui.at", json!({ "sketch": [3.0, 10.0] }))["result"].clone();
+    h.step(&json!({ "click": at })).unwrap();
+    h.frames(2);
+    assert!(h.app.tool.as_ref().is_some_and(|t| t.picks.is_empty()));
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:1").is_none());
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:2").is_none());
+    assert!(centred(&h));
+}
+
+/// Point picks use the same numbering, in the original pick order.
+#[test]
+fn pending_symmetry_points_are_marked_before_picking_an_axis() {
+    let mut h = two_points_picked();
+    h.frames(2);
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:1").is_some());
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:2").is_some());
+    assert!(crate::scenario::rect_of("viewport:constraint_pick:3").is_none());
+    for (number, xy) in [(1, [10.0, 5.0]), (2, [-12.0, -3.0])] {
+        let expected = h.at(&json!({ "sketch": xy })).unwrap();
+        let actual = marked_position(number);
+        assert!((actual[0] - expected[0]).det_hypot(actual[1] - expected[1]) < 12.0, "marker {number} belongs to point {xy:?}");
+    }
 }
 
 #[test]

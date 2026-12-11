@@ -2106,12 +2106,16 @@ fn a_constraint_that_squeezes_a_side_to_a_hair_is_refused() {
         run(&mut s, id, p);
     }
     let before = sketch(&s);
+    let phrase = |sk: &solidcraft_sketch::Sketch, id: &str| {
+        let c = sk.constraints.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+        crate::cmd::sketch::conflict_phrase(sk, c, "mm")
+    };
+    let (k2, k5) = (phrase(&before, "k2"), phrase(&before, "k5"));
     let e = s.execute("sketch.constraint.coincident", &json!({"a": "p6", "b": "p3"})).unwrap_err().to_string();
-    // Each is named by its type and the entities it holds now (#18474): "k2 (Horizontal on `l3`)".
-    // The list still opens with k2 and still holds k5, in that order.
-    assert!(e.contains("conflicts with k2 ("), "{e}");
-    assert!(e.contains("k5 ("), "{e}");
-    assert!(e.find("k2 (") < e.find("k5 ("), "{e}");
+    // Each is named by its type and the entities it holds (#18474), k2 before k5.
+    assert!(e.contains(&k2) && e.contains(&k5), "{e}\nexpected {k2} and {k5}");
+    assert!(e.find(&k2) < e.find(&k5), "{e}");
+    assert!(!e.contains("it conflicts with k"), "{e}");
     assert_eq!(sketch(&s), before);
 }
 
@@ -2618,12 +2622,16 @@ fn conflict_lists_the_constraints_instead_of_claiming_the_entities_are_fixed() {
     let mut s = new_sketch();
     run(&mut s, "sketch.rectangle.two_point", json!({"p0": [10, 10], "p1": [50, 30]}));
     let before = serde_json::to_value(sketch(&s)).unwrap();
+    let sk = sketch(&s);
+    let phrase = |id: &str| {
+        let c = sk.constraints.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+        crate::cmd::sketch::conflict_phrase(&sk, c, "mm")
+    };
     let e = s.execute("sketch.constraint.parallel", &json!({"a": "l1", "b": "l2"})).unwrap_err().to_string();
     assert!(!e.contains("fixed or fully constrained"), "{e}");
-    // The horizontal on l1 (k1) and the vertical on l2 (k3) are what the parallel conflicts with,
-    // each named by its type and the entities it holds (#18474).
-    assert!(e.contains("k1 (Horizontal on `l1`)"), "{e}");
-    assert!(e.contains("k3 (Vertical on `l2`)"), "{e}");
+    // The horizontal on l1 (k1) and the vertical on l2 (k3) are what the parallel conflicts with.
+    assert!(e.contains(&phrase("k1")) && e.contains(&phrase("k3")), "{e}");
+    assert!(e.contains("already fix a direction"), "{e}");
     assert!(!e.contains("k5"), "{e}: the refused constraint's own id must not be listed");
     assert_eq!(serde_json::to_value(sketch(&s)).unwrap(), before, "the sketch does not change");
     // A rectangle drawn from the origin (2 degrees of freedom): the same refusals name the
@@ -2681,6 +2689,24 @@ fn a_named_constraint_leads_back_to_its_type_and_every_entity_it_holds() {
             assert!(text.contains(&format!("`{id}`")), "{text}: leaves out the curve {id}");
         }
     }
+}
+
+/// #18474: a length, a pin and a distance are named by what they are, not only by id.
+#[test]
+fn conflict_phrases_name_a_length_a_pin_and_a_distance() {
+    let mut s = new_sketch();
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [157, 0]], "ids": ["A"], "infer": false}));
+    run(&mut s, "sketch.point", json!({"point": [10, 40], "id": "P"}));
+    run(&mut s, "sketch.point", json!({"point": [40, 40], "id": "Q"}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["A"], "value": 157}));
+    run(&mut s, "sketch.constraint.fix", json!({"entity": "A.end"}));
+    run(&mut s, "sketch.dimension", json!({"entities": ["P", "Q"], "value": 30}));
+    let sk = sketch(&s);
+    let phrases: Vec<String> = sk.constraints.iter().map(|c| crate::cmd::sketch::conflict_phrase(&sk, c, "mm")).collect();
+    assert!(phrases.iter().any(|p| p.contains("the 157 mm length of A")), "{phrases:?}");
+    assert!(phrases.iter().any(|p| p.contains("the pinned end A.end")), "{phrases:?}");
+    assert!(phrases.iter().any(|p| p.contains("the 30 mm distance between P and Q")), "{phrases:?}");
+    assert!(phrases.iter().all(|p| !p.starts_with('k')), "{phrases:?}");
 }
 
 /// The constraint commands say which selection they take whole (#5501): two lines give the

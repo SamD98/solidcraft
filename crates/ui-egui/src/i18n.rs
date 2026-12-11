@@ -511,10 +511,17 @@ fn point_error_id<'a>(text: &'a str, reason: &str) -> Option<&'a str> {
 
 /// Translate known engine error messages using i18n keys.
 /// If the error message is not recognized, returns it unchanged.
+/// A sketch conflict is filled from the clauses kept with that sentence.
 pub fn tr_engine_error(error: &str) -> String {
     use solidcraft_ui_text::{format, tr_by_id};
     // `EngineError::BadParams` carries `invalid parameters for `<command>`: ` in front.
     let text = error.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(error, |(_, text)| text);
+    // The engine kept the arguments of a sketch conflict, keyed by this sentence. Fill the
+    // catalog here, where this thread's language is the one on screen. A second call, such as
+    // a redraw, still finds them.
+    if let Some(message) = solidcraft_engine::cmd::sketch_conflict_translated(text) {
+        return message;
+    }
     let locale = solidcraft_ui_text::locale();
     if let Some(message) = revolve_axis_hint(locale, text).or_else(|| translated_detail(locale, text, "diagnostic.blend_open_rim")) {
         return message;
@@ -783,6 +790,45 @@ mod tests {
         );
         assert_eq!(super::tr_engine_error("point `origin` is fixed and cannot move"), "Der Punkt `origin` ist fest und kann nicht verschoben werden");
         assert_eq!(super::tr_engine_error("another error"), "another error");
+    }
+
+    /// #18474: a sketch conflict is a catalog message filled with arguments. The finished
+    /// English is not split, so an entity id can contain ", " or " and ". Translation happens
+    /// from those arguments, in the language the window is showing.
+    #[test]
+    fn a_sketch_conflict_is_translated_from_its_arguments() {
+        install();
+        let english = "that conflicts with the sketch: the 157 mm length of A (d1), the pinned end A.end — Line symmetry mirrors both endpoints, so the two lines have to be the same length and their ends have to be free to move onto each other's mirror.";
+        assert_eq!(super::tr_engine_error(english), english, "a sentence that was not just produced is left as it is");
+        let mut session = solidcraft_engine::Session::default();
+        let run = |session: &mut solidcraft_engine::Session, id, params: serde_json::Value| {
+            session.execute(id, &params).unwrap_or_else(|e| panic!("{id}: {e}"))
+        };
+        run(&mut session, "sketch.create", serde_json::json!({"plane": "XY"}));
+        run(&mut session, "sketch.line", serde_json::json!({"points": [[0, 0], [157, 0]], "ids": ["A"], "infer": false}));
+        run(&mut session, "sketch.line", serde_json::json!({"points": [[0, 40], [200, 40]], "ids": ["B"], "infer": false}));
+        run(&mut session, "sketch.line", serde_json::json!({"points": [[-10, 20], [220, 20]], "ids": ["C"], "infer": false}));
+        run(&mut session, "sketch.dimension", serde_json::json!({"entities": ["A"], "value": 157}));
+        run(&mut session, "sketch.dimension", serde_json::json!({"entities": ["B"], "value": 200}));
+        let err = session.execute("sketch.constraint.symmetry", &serde_json::json!({"a": "A", "b": "B", "line": "C"})).unwrap_err().to_string();
+        let body = err.split_once("`: ").map(|(_, body)| body).unwrap_or(err.as_str());
+        assert!(body.contains("the 157 mm length of A"), "{body}");
+        let _scope = scope("ja");
+        let length = solidcraft_ui_text::format("sketch.conflict.length", &[("value", "157 mm"), ("entity", "A")]);
+        assert_eq!(length, "A の 157 mm の長さ");
+        let pinned = solidcraft_ui_text::format("sketch.conflict.pinned_end", &[("entity", "A.end")]);
+        assert_eq!(pinned, "固定された端 A.end");
+        let why = solidcraft_ui_text::format("sketch.conflict.why.line_symmetry", &[]);
+        assert!(why.contains("線の対称は端点も鏡写し"), "{why}");
+        let awkward = solidcraft_ui_text::format("sketch.conflict.parallel", &[("a", "line, and more"), ("b", "B and C")]);
+        assert!(awkward.contains("line, and more") && awkward.contains("B and C"), "{awkward}");
+        let ja = super::tr_engine_error(body);
+        let again = super::tr_engine_error(body);
+        assert_eq!(ja, again, "a redraw translates the same conflict again");
+        assert!(ja.contains("A の 157 mm の長さ"), "{ja}");
+        assert!(again.contains("A の 157 mm の長さ"), "{again}");
+        assert!(ja.contains("線の対称は端点も鏡写し"), "{ja}");
+        assert!(!ja.contains("length of"), "{ja}");
     }
 
     #[test]

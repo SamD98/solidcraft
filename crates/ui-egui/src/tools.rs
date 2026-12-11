@@ -2028,6 +2028,112 @@ fn paint_axis_guide(anchor: Vec2, horizontal: bool, plane: &cad_values::Plane, p
     crate::scenario::publish_rect("viewport:axis_guide", egui::Rect::from_two_pos(ends[0], ends[1]).intersect(proj.rect));
 }
 
+/// Numbered badge for a constraint pick, ten pixels right and ten pixels above `at`.
+/// The published rect is the digit, so a test recovers `at` from its centre.
+fn paint_order_badge(painter: &egui::Painter, at: Pos2, number: usize, tokens: &solidcraft_theme::Tokens) {
+    let badge = at + egui::vec2(10.0, -10.0);
+    painter.circle_filled(badge, 9.0, tokens.accent);
+    let rect = painter.text(badge, egui::Align2::CENTER_CENTER, number.to_string(), egui::FontId::proportional(tokens.font_small), tokens.on_accent);
+    crate::scenario::publish_rect(&format!("viewport:constraint_pick:{number}"), rect);
+}
+
+/// A point halfway along the sampled curve, measured by length, so a two-point line is marked
+/// at its middle rather than at `points[len / 2]`, which is the end of that line.
+fn path_midpoint(parts: &[Vec<cad_values::Vec3>]) -> Option<cad_values::Vec3> {
+    let mut points = Vec::new();
+    for part in parts {
+        for p in part {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                continue;
+            }
+            if points.last().is_none_or(|q: &cad_values::Vec3| q.dist(*p) > 1e-9) {
+                points.push(*p);
+            }
+        }
+    }
+    let first = *points.first()?;
+    if points.len() == 1 {
+        return Some(first);
+    }
+    let mut total = 0.0_f64;
+    let mut spans = Vec::with_capacity(points.len() - 1);
+    for window in points.windows(2) {
+        let span = window[0].dist(window[1]);
+        spans.push(span);
+        total += span;
+    }
+    if !total.is_finite() || total <= 1e-12 {
+        return Some(first);
+    }
+    let mut remain = total * 0.5;
+    for (i, span) in spans.iter().copied().enumerate() {
+        if remain <= span || i + 1 == spans.len() {
+            let t = if span > 1e-12 { (remain / span).clamp(0.0, 1.0) } else { 0.0 };
+            return Some(points[i] + (points[i + 1] - points[i]) * t);
+        }
+        remain -= span;
+    }
+    points.last().copied()
+}
+
+/// Where pick `id` sits on screen: halfway along a curve, a point, a sketch axis, or an
+/// external reference. None when the pick is not geometry of this sketch.
+pub(crate) fn constraint_pick_anchor(
+    app: &SolveApp,
+    sketch: &solidcraft_engine::sketch::Sketch,
+    plane: &cad_values::Plane,
+    painter: &egui::Painter,
+    proj: &Proj,
+    id: &str,
+) -> Option<Pos2> {
+    if let Some(index) = sketch.curve_index(id) {
+        let mut budget = solidcraft_engine::render::SamplingBudget::new(4096, 65_536);
+        let path = crate::sketch_display::curve_with_budget(sketch, index, plane, proj, painter.ctx().pixels_per_point(), &mut budget);
+        return path_midpoint(&path.parts).and_then(|p| proj.to_screen(p));
+    }
+    if let Some(at) = sketch.resolve_point(id).and_then(|pi| sketch.point(pi)).and_then(|p| proj.to_screen(plane.to_world(p))) {
+        return Some(at);
+    }
+    if id == "x" || id == "y" {
+        let along = if id == "x" { Vec2::new(12.0, 0.0) } else { Vec2::new(0.0, 12.0) };
+        return proj.to_screen(plane.to_world(along));
+    }
+    let Ok(v) = serde_json::from_str::<Value>(id) else { return None };
+    if v.get("axis").is_some() {
+        return proj.to_screen(cad_values::Vec3::ZERO);
+    }
+    external_pick_screen_pos(app, &v, proj)
+}
+
+/// Keep already-picked entities numbered in pick order while a multi-pick constraint waits
+/// for the next one (#18474). The geometry itself is highlighted by the caller.
+pub(crate) fn paint_constraint_pick_order(
+    app: &SolveApp,
+    sketch: &solidcraft_engine::sketch::Sketch,
+    plane: &cad_values::Plane,
+    painter: &egui::Painter,
+    proj: &Proj,
+    picks: &[String],
+    tokens: &solidcraft_theme::Tokens,
+) {
+    let mut number = 0;
+    for id in picks.iter().filter(|id| id.as_str() != "|") {
+        number += 1;
+        if let Some(at) = constraint_pick_anchor(app, sketch, plane, painter, proj, id) {
+            paint_order_badge(painter, at, number, tokens);
+        }
+    }
+}
+
+/// A sketch axis named `x` or `y` (Symmetry's symmetry line), drawn in the selection colour
+/// so a pick that is not a curve still stays visible.
+fn paint_sketch_axis(plane: &cad_values::Plane, id: &str, reach: f64, painter: &egui::Painter, proj: &Proj, stroke: Stroke) {
+    let along = if id == "x" { Vec2::X } else { Vec2::Y };
+    let end = Vec2::new(along.x * reach, along.y * reach);
+    let start = Vec2::new(-end.x, -end.y);
+    paint_sketch_path(&[plane.to_world(start), plane.to_world(end)], 0, 0.0, painter, proj, stroke);
+}
+
 pub fn preview(app: &SolveApp, t: &Tool, painter: &egui::Painter, proj: &Proj) {
     if t.kind == Kind::Brush3d {
         t.brush.paint(painter);
@@ -2094,11 +2200,21 @@ pub fn preview(app: &SolveApp, t: &Tool, painter: &egui::Painter, proj: &Proj) {
                 } else if let Some(sp) = external_pick_screen_pos(app, &v, proj) {
                     highlight_point(painter, sp);
                 }
+            } else if id == "x" || id == "y" {
+                paint_sketch_axis(&ss.plane, id, app.cam.half_height().max(1.0), painter, proj, curve_stroke);
             }
+        }
+        // Number the picks that are still waiting, in the order they will be used (#18474).
+        let waiting = match t.kind {
+            Kind::Pick(n) if n >= 2 => t.picks.len() < n,
+            _ => false,
+        };
+        if waiting {
+            paint_constraint_pick_order(app, &ss.sketch, &ss.plane, painter, proj, &t.picks, &tk);
         }
     }
     if matches!(t.kind, Kind::HorizontalVertical | Kind::Dimension) {
-        for target in &t.point_picks {
+        for (i, target) in t.point_picks.iter().enumerate() {
             let midpoint = target.get("midpoint").and_then(Value::as_str).or_else(|| target.as_str().and_then(|id| id.strip_prefix("mid:")));
             let point = if let Some(id) = midpoint {
                 ss.sketch.curve_index(id).and_then(|l| match ss.sketch.shape(l)? {
@@ -2110,6 +2226,10 @@ pub fn preview(app: &SolveApp, t: &Tool, painter: &egui::Painter, proj: &Proj) {
             };
             if let Some(sp) = point.and_then(to).or_else(|| external_pick_screen_pos(app, target, proj)) {
                 highlight_point(painter, sp);
+                // Two points, the second not chosen yet: the first stays numbered (#18474).
+                if t.kind == Kind::HorizontalVertical && t.point_picks.len() == 1 {
+                    paint_order_badge(painter, sp, i + 1, &tk);
+                }
             }
         }
     }
